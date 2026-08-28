@@ -154,6 +154,50 @@ static json_t *result_find (json_t *result, int rank)
     return NULL;
 }
 
+/* A command result entry that is ^done on a stopped target with frames. */
+static int entry_done_with_stack (json_t *entry)
+{
+    const char *cls = NULL;
+    const char *state = NULL;
+    json_t *result = NULL;
+    json_t *stack;
+
+    if (!entry
+        || json_unpack (entry, "{s:s s:s s:o}",
+                        "class", &cls,
+                        "state", &state,
+                        "result", &result) < 0)
+        return 0;
+    if (!streq (cls, "done") || !streq (state, "stopped"))
+        return 0;
+    stack = json_object_get (result, "stack");
+    return stack && json_is_array (stack) && json_array_size (stack) > 0;
+}
+
+/* A status entry that reports attached and stopped. */
+static int entry_attached_stopped (json_t *entry)
+{
+    int attached = 0;
+    const char *state = NULL;
+
+    if (!entry
+        || json_unpack (entry, "{s:b s:s}",
+                        "attached", &attached,
+                        "state", &state) < 0)
+        return 0;
+    return attached && streq (state, "stopped");
+}
+
+/* Reset the group context and submit-ready it for the next op. */
+static void group_reset (struct group_ctx *g, flux_reactor_t *r)
+{
+    if (g->result)
+        json_decref (g->result);
+    g->result = NULL;
+    g->called = 0;
+    g->r = r;
+}
+
 /* Attach two toy targets in one group op and confirm the group callback fires
  * exactly once with both ranks attached and stopped (attach yields *stopped). */
 static void test_attach (void)
@@ -233,6 +277,56 @@ static void test_attach (void)
     ok (g.result != NULL && json_array_size (g.result) == 1,
         "re-attach reported the single targeted rank");
 
+    /* --- command fan-out across all attached ranks (§6.5, unreduced) --- */
+    group_reset (&g, r);
+    ok (debug_session_command (s, NULL, 0, "-stack-list-frames", 30.,
+                               group_cb, &g) == 0,
+        "debug_session_command (-stack-list-frames, all ranks) returns 0");
+    flux_reactor_run (r, 0);
+    ok (g.called == 1,
+        "command group callback fired exactly once");
+    ok (g.result != NULL && json_array_size (g.result) == 2,
+        "command result carries both ranks");
+    ok (entry_done_with_stack (result_find (g.result, 0)),
+        "rank 0: -stack-list-frames returned ^done with frames");
+    ok (entry_done_with_stack (result_find (g.result, 1)),
+        "rank 1: -stack-list-frames returned ^done with frames");
+
+    /* --- synchronous status snapshot of all attached ranks --- */
+    {
+        json_t *st = debug_session_status (s, NULL, 0);
+        ok (st != NULL && json_array_size (st) == 2,
+            "debug_session_status lists both attached ranks");
+        ok (entry_attached_stopped (result_find (st, 0))
+            && entry_attached_stopped (result_find (st, 1)),
+            "status reports both ranks attached and stopped");
+        json_decref (st);
+    }
+
+    /* --- targeting a subset returns only that subset --- */
+    {
+        int one[1] = { 0 };
+        json_t *st;
+
+        group_reset (&g, r);
+        ok (debug_session_command (s, one, 1, "-stack-list-frames", 30.,
+                                   group_cb, &g) == 0,
+            "debug_session_command targeting rank 0 only returns 0");
+        flux_reactor_run (r, 0);
+        ok (g.called == 1 && g.result != NULL
+            && json_array_size (g.result) == 1,
+            "subset command result carries exactly one rank");
+        ok (result_find (g.result, 0) != NULL
+            && result_find (g.result, 1) == NULL,
+            "subset command result is rank 0 and not rank 1");
+
+        st = debug_session_status (s, one, 1);
+        ok (st != NULL && json_array_size (st) == 1
+            && result_find (st, 0) != NULL && result_find (st, 1) == NULL,
+            "status targeting rank 0 only returns just rank 0");
+        json_decref (st);
+    }
+
     json_decref (g.result);
     debug_session_destroy (s);      /* SIGKILLs each gdb; kernel auto-detaches */
     kill (toy0, SIGKILL);
@@ -263,7 +357,7 @@ int main (int argc, char **argv)
 
     test_badarg ();
 
-    skip (!gdb_usable (), 16, "no usable gdb (>= %d.%d) found in PATH",
+    skip (!gdb_usable (), 26, "no usable gdb (>= %d.%d) found in PATH",
           GDB_MIN_MAJOR, GDB_MIN_MINOR);
     test_attach ();
     end_skip;

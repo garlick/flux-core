@@ -39,10 +39,12 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 #include <jansson.h>
 
 #include <flux/core.h>
 
+#include "ccan/str/str.h"
 #include "mi_driver.h"
 #include "debug_session.h"
 
@@ -72,6 +74,13 @@ struct debug_op {
     json_t *results;                /* accumulating per-rank result array     */
     debug_session_cb cb;
     void *arg;
+};
+
+/* Per-command correlation: which op and target an mi_driver_command belongs
+ * to.  One is allocated per issued command and freed in its result callback. */
+struct debug_cmd {
+    struct debug_op *op;
+    struct debug_target *target;
 };
 
 struct debug_session {
@@ -185,6 +194,41 @@ static void op_add_status (struct debug_op *op,
                          "rank", rank,
                          "state", state,
                          "err", err)))
+        return;
+    if (json_array_append_new (op->results, o) < 0)
+        json_decref (o);
+}
+
+/* Append one command/interrupt result entry: {rank, state, class} plus, when
+ * present, "result" (the ^done results object, on success) or "msg" (the
+ * ^error message).  Best effort, like op_add_status. */
+static void op_add_command (struct debug_op *op,
+                            int rank,
+                            const char *state,
+                            const char *cls,
+                            json_t *result,
+                            const char *msg)
+{
+    json_t *o;
+
+    if (result)
+        o = json_pack ("{s:i s:s s:s s:O}",
+                       "rank", rank,
+                       "state", state,
+                       "class", cls,
+                       "result", result);
+    else if (msg)
+        o = json_pack ("{s:i s:s s:s s:s}",
+                       "rank", rank,
+                       "state", state,
+                       "class", cls,
+                       "msg", msg);
+    else
+        o = json_pack ("{s:i s:s s:s}",
+                       "rank", rank,
+                       "state", state,
+                       "class", cls);
+    if (!o)
         return;
     if (json_array_append_new (op->results, o) < 0)
         json_decref (o);
@@ -308,6 +352,175 @@ int debug_session_attach (struct debug_session *s,
     }
     op_check_done (op);
     return 0;
+}
+
+/* mi_driver result callback for one command in a command/interrupt op.  Records
+ * the per-rank {rank, state, class, result|msg} entry (a NULL rec means the
+ * per-command timeout fired: mark the rank unresponsive, §7.1). */
+static void cmd_result_cb (struct mi_driver *d,
+                           long token,
+                           const struct mi_record *rec,
+                           void *arg)
+{
+    struct debug_cmd *cc = arg;
+    struct debug_op *op = cc->op;
+    struct debug_target *t = cc->target;
+
+    if (!rec) {
+        t->unresponsive = true;
+        op_add_command (op, t->rank, "unresponsive", "error", NULL,
+                        "command timed out");
+    }
+    else {
+        const char *cls = mi_record_class (rec);
+        json_t *results = mi_record_results (rec);
+        const char *msg = NULL;
+
+        if (!cls)
+            cls = "error";
+        if (streq (cls, "error")) {
+            if (results)
+                (void)json_unpack (results, "{s:s}", "msg", &msg);
+            op_add_command (op, t->rank, target_state_str (t), cls, NULL,
+                            msg ? msg : "command failed");
+        }
+        else if (streq (cls, "done") && results) {
+            op_add_command (op, t->rank, target_state_str (t), cls, results,
+                            NULL);
+        }
+        else {                          /* ^running and other classes */
+            op_add_command (op, t->rank, target_state_str (t), cls, NULL, NULL);
+        }
+    }
+    op->outstanding--;
+    op_check_done (op);
+    free (cc);
+}
+
+/* Issue `mi` to one target within op `op`, correlating its ^result back to the
+ * op's gather.  A rank that is not attached, or whose driver rejects the
+ * command, records an immediate error entry and is not counted as outstanding.
+ */
+static void command_issue (struct debug_op *op,
+                           struct debug_target *t,
+                           int rank,
+                           const char *mi,
+                           double timeout)
+{
+    struct debug_cmd *cc;
+
+    if (!t || t->state != DEBUG_TARGET_READY) {
+        op_add_command (op, rank, "unresponsive", "error", NULL,
+                        "rank not attached");
+        return;
+    }
+    if (!(cc = calloc (1, sizeof (*cc)))) {
+        op_add_command (op, rank, target_state_str (t), "error", NULL,
+                        "out of memory");
+        return;
+    }
+    cc->op = op;
+    cc->target = t;
+    if (mi_driver_command (t->driver, mi, timeout, cmd_result_cb, cc) < 0) {
+        int saved_errno = errno;
+        if (saved_errno == ETIMEDOUT)
+            t->unresponsive = true;     /* already marked unresponsive (§7.1) */
+        op_add_command (op, rank, target_state_str (t), "error", NULL,
+                        strerror (saved_errno));
+        free (cc);
+        return;
+    }
+    op->outstanding++;
+}
+
+/* Common fan-out for command and interrupt: issue `mi` to the targeted attached
+ * ranks (ranks == NULL => all attached) and gather the ^results. */
+static int session_fanout (struct debug_session *s,
+                           const int *ranks,
+                           size_t n,
+                           const char *mi,
+                           double timeout,
+                           debug_session_cb cb,
+                           void *arg)
+{
+    struct debug_op *op;
+    size_t i;
+
+    if (!s || !mi || (n > 0 && !ranks)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(op = op_create (s, cb, arg)))
+        return -1;
+    if (ranks) {
+        for (i = 0; i < n; i++)
+            command_issue (op, target_find (s, ranks[i]), ranks[i], mi,
+                           timeout);
+    }
+    else {
+        struct debug_target *t;
+        for (t = s->targets; t != NULL; t = t->next)
+            command_issue (op, t, t->rank, mi, timeout);
+    }
+    op_check_done (op);
+    return 0;
+}
+
+int debug_session_command (struct debug_session *s,
+                           const int *ranks,
+                           size_t n,
+                           const char *mi,
+                           double timeout,
+                           debug_session_cb cb,
+                           void *arg)
+{
+    return session_fanout (s, ranks, n, mi, timeout, cb, arg);
+}
+
+/* True if `rank` is present in the ranks[0..n) selection. */
+static bool rank_selected (const int *ranks, size_t n, int rank)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (ranks[i] == rank)
+            return true;
+    }
+    return false;
+}
+
+json_t *debug_session_status (struct debug_session *s,
+                              const int *ranks,
+                              size_t n)
+{
+    json_t *arr;
+    struct debug_target *t;
+
+    if (!s || (n > 0 && !ranks)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (!(arr = json_array ())) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    for (t = s->targets; t != NULL; t = t->next) {
+        json_t *o;
+
+        if (ranks && !rank_selected (ranks, n, t->rank))
+            continue;
+        if (!(o = json_pack ("{s:i s:b s:s}",
+                             "rank", t->rank,
+                             "attached", t->state == DEBUG_TARGET_READY,
+                             "state", target_state_str (t)))
+            || json_array_append_new (arr, o) < 0) {
+            json_decref (o);
+            json_decref (arr);
+            errno = ENOMEM;
+            return NULL;
+        }
+    }
+    return arr;
 }
 
 /*
