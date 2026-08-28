@@ -10,12 +10,12 @@
 
 /* mi_driver.c - asynchronous gdb/MI driver object
  *
- * This slice spawns `gdb --interpreter=mi3 -nx` on a reactor, drains its
+ * This driver spawns `gdb --interpreter=mi3 -nx` on a reactor, drains its
  * stdout through mi_stream/mi_parse without ever blocking (design §3.3/§7.1),
  * runs the async startup + attach sequence, tracks per-target stopped/running
- * state, delivers unsolicited async records, and tears the subprocess down
- * cleanly.  The token-correlated per-command API is added in a later slice.
- * See mi_driver.h for the API.
+ * state, delivers unsolicited async records, correlates command replies to
+ * per-command callbacks by token (with per-command timeouts), and tears the
+ * subprocess down cleanly.  See mi_driver.h for the API.
  *
  * MI version: this driver pins mi3 (gdb >= 9.1).  mi3 emits well-formed
  * multi-location breakpoint output natively, so the mi2-era
@@ -80,6 +80,16 @@ enum mi_driver_step {
     STEP_DONE,
 };
 
+/* One outstanding token-correlated command (§3.5). */
+struct mi_command {
+    long token;
+    mi_driver_result_f cb;
+    void *arg;
+    flux_watcher_t *timer;          /* per-command timeout; NULL if none    */
+    struct mi_driver *d;
+    struct mi_command *next;        /* singly linked list of outstanding    */
+};
+
 struct mi_driver {
     flux_reactor_t *r;
     pid_t pid;                      /* target pid to attach to              */
@@ -94,7 +104,10 @@ struct mi_driver {
     unsigned version_minor;
     bool have_version;
     bool stopped;                   /* target stopped (from *exec records)  */
+    bool unresponsive;              /* a command timed out (§7.1)           */
     bool exit_notified;             /* on_exit has fired (fire at most once) */
+    long next_token;                /* next command token to allocate       */
+    struct mi_command *commands;    /* outstanding commands awaiting ^result */
 };
 
 /* Extract "major.minor" from a gdb version banner line.  The banner has the
@@ -267,6 +280,75 @@ static void deliver_async (struct mi_driver *d, const struct mi_record *rec)
         d->ops.on_async (d, rec, d->arg);
 }
 
+/* Unlink cmd from the outstanding list (no-op if not present). */
+static void command_unlink (struct mi_driver *d, struct mi_command *cmd)
+{
+    struct mi_command **pp = &d->commands;
+
+    while (*pp) {
+        if (*pp == cmd) {
+            *pp = cmd->next;
+            cmd->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/* Free an unlinked command, destroying its timeout watcher.  Safe to call from
+ * within the command's own timeout callback (the fired one-shot timer is
+ * already inactive). */
+static void command_free (struct mi_command *cmd)
+{
+    if (cmd) {
+        flux_watcher_destroy (cmd->timer);
+        free (cmd);
+    }
+}
+
+static struct mi_command *command_find (struct mi_driver *d, long token)
+{
+    struct mi_command *cmd;
+
+    for (cmd = d->commands; cmd != NULL; cmd = cmd->next) {
+        if (cmd->token == token)
+            return cmd;
+    }
+    return NULL;
+}
+
+static void cmd_timeout_cb (flux_reactor_t *r,
+                           flux_watcher_t *w,
+                           int revents,
+                           void *arg)
+{
+    struct mi_command *cmd = arg;
+    struct mi_driver *d = cmd->d;
+
+    d->unresponsive = true;             /* §7.1: report unresponsive */
+    command_unlink (d, cmd);
+    errno = ETIMEDOUT;
+    if (cmd->cb)
+        cmd->cb (d, cmd->token, NULL, cmd->arg);
+    command_free (cmd);
+}
+
+/* Correlate a ^result (when READY) to its outstanding command by token.  A
+ * result with no matching command (unknown or already-timed-out token) is
+ * ignored. */
+static void command_complete (struct mi_driver *d, const struct mi_record *rec)
+{
+    long token = mi_record_token (rec);
+    struct mi_command *cmd;
+
+    if (token < 0 || !(cmd = command_find (d, token)))
+        return;
+    command_unlink (d, cmd);
+    if (cmd->cb)
+        cmd->cb (d, token, rec, cmd->arg);
+    command_free (cmd);
+}
+
 static void handle_record (struct mi_driver *d, const struct mi_record *rec)
 {
     switch (mi_record_type (rec)) {
@@ -285,11 +367,12 @@ static void handle_record (struct mi_driver *d, const struct mi_record *rec)
             }
             break;
         case MI_RECORD_RESULT:
-            /* A command reply.  During startup it drives the sequence; the
-             * token-correlated command API (next slice) will consume replies
-             * once READY. */
+            /* A command reply: it drives the startup sequence, or once READY
+             * correlates to an outstanding mi_driver_command() by token. */
             if (d->state == MI_DRIVER_STARTUP)
                 startup_advance (d, rec);
+            else
+                command_complete (d, rec);
             break;
         case MI_RECORD_EXEC:
             update_run_state (d, rec);
@@ -395,6 +478,7 @@ struct mi_driver *mi_driver_create (flux_reactor_t *r,
     d->arg = arg;
     d->state = MI_DRIVER_STARTUP;
     d->step = STEP_VERSION;
+    d->next_token = 1;
     if (!(d->stream = mi_stream_create ()))
         goto error;
     if (!(d->cmd = flux_cmd_create (3, av, environ)))
@@ -419,10 +503,15 @@ void mi_driver_destroy (struct mi_driver *d)
 {
     if (d) {
         int saved_errno = errno;
+        struct mi_command *cmd;
         if (d->gdb) {
             flux_future_t *f = flux_subprocess_kill (d->gdb, SIGKILL);
             flux_future_destroy (f);
             flux_subprocess_destroy (d->gdb);
+        }
+        while ((cmd = d->commands)) {   /* cancel outstanding commands */
+            d->commands = cmd->next;
+            command_free (cmd);
         }
         flux_cmd_destroy (d->cmd);
         mi_stream_destroy (d->stream);
@@ -436,9 +525,75 @@ pid_t mi_driver_pid (const struct mi_driver *d)
     return d ? d->pid : -1;
 }
 
+pid_t mi_driver_gdb_pid (const struct mi_driver *d)
+{
+    return d && d->gdb ? flux_subprocess_pid (d->gdb) : -1;
+}
+
 bool mi_driver_is_stopped (const struct mi_driver *d)
 {
     return d ? d->stopped : false;
+}
+
+long mi_driver_command (struct mi_driver *d,
+                        const char *mi,
+                        double timeout,
+                        mi_driver_result_f cb,
+                        void *arg)
+{
+    struct mi_command *cmd;
+    char *line = NULL;
+    size_t linesz;
+
+    if (!d || !mi) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (d->state != MI_DRIVER_READY) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (d->unresponsive) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    if (!(cmd = calloc (1, sizeof (*cmd))))
+        return -1;
+    cmd->token = d->next_token++;
+    cmd->cb = cb;
+    cmd->arg = arg;
+    cmd->d = d;
+    if (timeout > 0) {
+        cmd->timer = flux_timer_watcher_create (d->r,
+                                                timeout,
+                                                0.,
+                                                cmd_timeout_cb,
+                                                cmd);
+        if (!cmd->timer)
+            goto error;
+    }
+    /* Prefix the verb with the decimal token so gdb echoes it on the ^result. */
+    linesz = strlen (mi) + 32;
+    if (!(line = malloc (linesz)))
+        goto error;
+    snprintf (line, linesz, "%ld%s", cmd->token, mi);
+    if (gdb_write (d, line) < 0)
+        goto error;
+    free (line);
+    if (cmd->timer)
+        flux_watcher_start (cmd->timer);
+    cmd->next = d->commands;
+    d->commands = cmd;
+    return cmd->token;
+error:
+    {
+        int saved_errno = errno;
+        free (line);
+        command_free (cmd);
+        d->next_token--;            /* command not issued; reclaim the token */
+        errno = saved_errno;
+    }
+    return -1;
 }
 
 /*
