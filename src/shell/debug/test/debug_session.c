@@ -1,0 +1,277 @@
+/************************************************************\
+ * Copyright 2026 Lawrence Livermore National Security, LLC
+ * (c.f. AUTHORS, NOTICE.LLNS, COPYING)
+ *
+ * This file is part of the Flux resource manager framework.
+ * For details, see https://github.com/flux-framework.
+ *
+ * SPDX-License-Identifier: LGPL-3.0
+\************************************************************/
+
+#if HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#include <errno.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <jansson.h>
+
+#include <flux/core.h>
+
+#include "src/common/libtap/tap.h"
+#include "ccan/str/str.h"
+#include "debug/debug_session.h"
+
+/* gdb minimum version this driver requires (mi3 first appeared in gdb 9.1). */
+#define GDB_MIN_MAJOR 9
+#define GDB_MIN_MINOR 1
+
+/* Extract the last "N.N" match from a line (same heuristic as the driver). */
+static int parse_version (const char *s, unsigned *major, unsigned *minor)
+{
+    const char *p;
+    int found = 0;
+
+    for (p = s; *p != '\0'; p++) {
+        unsigned a, b;
+        if (!isdigit ((unsigned char)*p))
+            continue;
+        if (p != s && isdigit ((unsigned char)p[-1]))
+            continue;
+        if (sscanf (p, "%u.%u", &a, &b) == 2) {
+            *major = a;
+            *minor = b;
+            found = 1;
+        }
+    }
+    return found ? 0 : -1;
+}
+
+/* Probe PATH for a usable gdb (>= 9.1) so the suite skips cleanly on images
+ * without gdb or with one too old, and runs for real otherwise. */
+static int gdb_usable (void)
+{
+    FILE *fp;
+    char line[256];
+    unsigned major = 0, minor = 0;
+    int usable = 0;
+
+    if (!(fp = popen ("gdb --version 2>/dev/null", "r")))
+        return 0;
+    if (fgets (line, sizeof (line), fp) != NULL
+        && strstr (line, "GNU gdb") != NULL
+        && parse_version (line, &major, &minor) == 0) {
+        if (major > GDB_MIN_MAJOR
+            || (major == GDB_MIN_MAJOR && minor >= GDB_MIN_MINOR))
+            usable = 1;
+    }
+    pclose (fp);
+    return usable;
+}
+
+/* Fork a toy target that parks in pause() for a driver to attach to.  Under
+ * ptrace_scope=1 gdb (a sibling of the toy, both children of this test) may
+ * not PTRACE_ATTACH unless the toy opts in, so the toy calls
+ * prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY).  A pipe makes the parent wait
+ * until that opt-in is in effect, so attach is never racy.  Returns the toy
+ * pid, or -1 on failure. */
+static pid_t spawn_toy (void)
+{
+    int sync[2];
+    pid_t pid;
+    char c;
+
+    if (pipe (sync) < 0)
+        return -1;
+    if ((pid = fork ()) < 0) {
+        close (sync[0]);
+        close (sync[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close (sync[0]);
+        prctl (PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+        c = 'x';
+        if (write (sync[1], &c, 1) < 0)  /* signal: opt-in is in effect */
+            _exit (1);
+        close (sync[1]);
+        for (;;)
+            pause ();
+        _exit (0);
+    }
+    close (sync[1]);
+    if (read (sync[0], &c, 1) < 0) {     /* wait for the toy's opt-in */
+        close (sync[0]);
+        return -1;
+    }
+    close (sync[0]);
+    return pid;
+}
+
+struct group_ctx {
+    flux_reactor_t *r;
+    int called;
+    json_t *result;             /* incref'd snapshot for inspection */
+};
+
+static void group_cb (struct debug_session *s, json_t *result, void *arg)
+{
+    struct group_ctx *g = arg;
+
+    g->called++;
+    g->result = json_incref (result);
+    flux_reactor_stop (g->r);
+}
+
+static int timed_out;
+
+static void timeout_cb (flux_reactor_t *r,
+                        flux_watcher_t *w,
+                        int revents,
+                        void *arg)
+{
+    timed_out = 1;
+    flux_reactor_stop (r);
+}
+
+/* Find the {rank,...} entry for `rank` in a result array. */
+static json_t *result_find (json_t *result, int rank)
+{
+    size_t i;
+    json_t *o;
+
+    json_array_foreach (result, i, o) {
+        int r;
+        if (json_unpack (o, "{s:i}", "rank", &r) == 0 && r == rank)
+            return o;
+    }
+    return NULL;
+}
+
+/* Attach two toy targets in one group op and confirm the group callback fires
+ * exactly once with both ranks attached and stopped (attach yields *stopped). */
+static void test_attach (void)
+{
+    flux_reactor_t *r;
+    flux_watcher_t *tmo;
+    struct debug_session *s;
+    struct group_ctx g;
+    pid_t toy0, toy1;
+    int ranks[2] = { 0, 1 };
+    pid_t pids[2];
+    json_t *e0, *e1;
+    const char *state = NULL;
+    int err = -1;
+    int rc;
+
+    memset (&g, 0, sizeof (g));
+    timed_out = 0;
+
+    ok ((r = flux_reactor_create (0)) != NULL,
+        "flux_reactor_create");
+    g.r = r;
+
+    ok ((tmo = flux_timer_watcher_create (r, 30., 0., timeout_cb, NULL)) != NULL,
+        "create watchdog timer");
+    flux_watcher_start (tmo);
+
+    ok ((toy0 = spawn_toy ()) > 0 && (toy1 = spawn_toy ()) > 0,
+        "forked two toy targets parked in pause()");
+    pids[0] = toy0;
+    pids[1] = toy1;
+
+    ok ((s = debug_session_create (r)) != NULL,
+        "debug_session_create");
+
+    ok (debug_session_attach (s, ranks, pids, 2, group_cb, &g) == 0,
+        "debug_session_attach of two ranks returns 0");
+
+    rc = flux_reactor_run (r, 0);
+    ok (rc >= 0,
+        "flux_reactor_run returned without error");
+    ok (timed_out == 0,
+        "attach group op completed before the watchdog fired");
+    ok (g.called == 1,
+        "group callback fired exactly once");
+    ok (g.result != NULL && json_is_array (g.result)
+        && json_array_size (g.result) == 2,
+        "result is an array of two per-rank entries");
+
+    ok ((e0 = result_find (g.result, 0)) != NULL
+        && (e1 = result_find (g.result, 1)) != NULL,
+        "both ranks 0 and 1 are present in the result");
+
+    if (e0 && json_unpack (e0, "{s:s s:i}", "state", &state, "err", &err) == 0)
+        ok (err == 0 && state && streq (state, "stopped"),
+            "rank 0 attached with err=0 and state=stopped");
+    else
+        fail ("rank 0 entry did not unpack");
+
+    state = NULL;
+    err = -1;
+    if (e1 && json_unpack (e1, "{s:s s:i}", "state", &state, "err", &err) == 0)
+        ok (err == 0 && state && streq (state, "stopped"),
+            "rank 1 attached with err=0 and state=stopped");
+    else
+        fail ("rank 1 entry did not unpack");
+
+    /* Idempotent re-attach (§6.4): same rank reports state, no new driver. */
+    json_decref (g.result);
+    memset (&g, 0, sizeof (g));
+    g.r = r;
+    ok (debug_session_attach (s, ranks, pids, 1, group_cb, &g) == 0,
+        "re-attach of an already-attached rank returns 0");
+    /* No new driver means nothing to wait on: the op settled synchronously. */
+    ok (g.called == 1,
+        "re-attach group callback fired once (idempotent, synchronous)");
+    ok (g.result != NULL && json_array_size (g.result) == 1,
+        "re-attach reported the single targeted rank");
+
+    json_decref (g.result);
+    debug_session_destroy (s);      /* SIGKILLs each gdb; kernel auto-detaches */
+    kill (toy0, SIGKILL);
+    kill (toy1, SIGKILL);
+    waitpid (toy0, NULL, 0);
+    waitpid (toy1, NULL, 0);
+    flux_watcher_destroy (tmo);
+    flux_reactor_destroy (r);
+}
+
+/* NULL-arg safety on the API surface exercised in this step. */
+static void test_badarg (void)
+{
+    errno = 0;
+    ok (debug_session_create (NULL) == NULL && errno == EINVAL,
+        "debug_session_create (NULL reactor) fails with EINVAL");
+    errno = 0;
+    ok (debug_session_attach (NULL, NULL, NULL, 0, NULL, NULL) == -1
+        && errno == EINVAL,
+        "debug_session_attach (NULL session) fails with EINVAL");
+    debug_session_destroy (NULL);
+    pass ("debug_session_destroy (NULL) is a no-op");
+}
+
+int main (int argc, char **argv)
+{
+    plan (NO_PLAN);
+
+    test_badarg ();
+
+    skip (!gdb_usable (), 16, "no usable gdb (>= %d.%d) found in PATH",
+          GDB_MIN_MAJOR, GDB_MIN_MINOR);
+    test_attach ();
+    end_skip;
+
+    done_testing ();
+    return 0;
+}
+
+/*
+ * vi:ts=4 sw=4 expandtab
+ */
