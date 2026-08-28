@@ -17,6 +17,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
 
 #include <flux/core.h>
 
@@ -70,12 +73,61 @@ static int gdb_usable (void)
     return usable;
 }
 
+/* Fork a toy target that parks in pause() for the driver to attach to.  Under
+ * ptrace_scope=1 gdb (a sibling of the toy, both children of this test) may
+ * not PTRACE_ATTACH unless the toy opts in, so the toy calls
+ * prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY).  A pipe makes the parent wait
+ * until that opt-in is in effect, so attach is never racy.  Returns the toy
+ * pid, or -1 on failure. */
+static pid_t spawn_toy (void)
+{
+    int sync[2];
+    pid_t pid;
+    char c;
+
+    if (pipe (sync) < 0)
+        return -1;
+    if ((pid = fork ()) < 0) {
+        close (sync[0]);
+        close (sync[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close (sync[0]);
+        prctl (PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+        c = 'x';
+        if (write (sync[1], &c, 1) < 0)  /* signal: opt-in is in effect */
+            _exit (1);
+        close (sync[1]);
+        for (;;)
+            pause ();
+        _exit (0);
+    }
+    close (sync[1]);
+    if (read (sync[0], &c, 1) < 0) {     /* wait for the toy's opt-in */
+        close (sync[0]);
+        return -1;
+    }
+    close (sync[0]);
+    return pid;
+}
+
 struct ctx {
     flux_reactor_t *r;
+    struct mi_driver *d;
     int ready_called;
     int ready_err;
+    int stopped_seen;
     int timed_out;
 };
+
+/* Stop the reactor once both the ready reply and the attach *stopped (which
+ * arrives after the -target-attach ^result) have been observed. */
+static void maybe_done (struct ctx *c)
+{
+    if (c->ready_called > 0 && c->stopped_seen > 0)
+        flux_reactor_stop (c->r);
+}
 
 static void ready_cb (struct mi_driver *d, int err, void *arg)
 {
@@ -83,7 +135,21 @@ static void ready_cb (struct mi_driver *d, int err, void *arg)
 
     c->ready_called++;
     c->ready_err = err;
-    flux_reactor_stop (c->r);
+    if (err)
+        flux_reactor_stop (c->r);       /* startup failed: stop now */
+    else
+        maybe_done (c);
+}
+
+static void async_cb (struct mi_driver *d,
+                     const struct mi_record *rec,
+                     void *arg)
+{
+    struct ctx *c = arg;
+
+    if (mi_driver_is_stopped (d))
+        c->stopped_seen++;
+    maybe_done (c);
 }
 
 static void timeout_cb (flux_reactor_t *r,
@@ -97,15 +163,17 @@ static void timeout_cb (flux_reactor_t *r,
     flux_reactor_stop (c->r);
 }
 
-/* Spawn gdb, run the startup/version-gate sequence, and confirm on_ready fires
- * once with success on this (>= 9.1) gdb, then tear down cleanly. */
-static void test_startup (void)
+/* Attach the driver to a toy target and confirm the full startup + attach
+ * sequence succeeds: on_ready fires with success and the target becomes
+ * stopped (§3.3) from the attach *stopped record. */
+static void test_attach (void)
 {
     flux_reactor_t *r;
     flux_watcher_t *tmo;
     struct mi_driver *d;
-    mi_driver_ops_t ops = { .on_ready = ready_cb };
+    mi_driver_ops_t ops = { .on_ready = ready_cb, .on_async = async_cb };
     struct ctx c;
+    pid_t toy;
     int rc;
 
     memset (&c, 0, sizeof (c));
@@ -113,28 +181,38 @@ static void test_startup (void)
         "flux_reactor_create");
     c.r = r;
 
-    /* Watchdog: guarantee the test cannot hang if on_ready never fires. */
+    /* Watchdog: guarantee the test cannot hang if the sequence never completes. */
     ok ((tmo = flux_timer_watcher_create (r, 30., 0., timeout_cb, &c)) != NULL,
         "create watchdog timer");
     flux_watcher_start (tmo);
 
-    ok ((d = mi_driver_create (r, getpid (), &ops, &c)) != NULL,
-        "mi_driver_create spawns gdb");
-    ok (mi_driver_pid (d) == getpid (),
-        "mi_driver_pid returns the recorded target pid");
+    ok ((toy = spawn_toy ()) > 0,
+        "forked toy target parked in pause()");
+
+    ok ((d = mi_driver_create (r, toy, &ops, &c)) != NULL,
+        "mi_driver_create spawns gdb and attaches to the toy");
+    c.d = d;
+    ok (mi_driver_pid (d) == toy,
+        "mi_driver_pid returns the target pid");
 
     rc = flux_reactor_run (r, 0);
     ok (rc >= 0,
         "flux_reactor_run returned without error");
     ok (c.timed_out == 0,
-        "startup completed before the watchdog fired");
+        "startup + attach completed before the watchdog fired");
     ok (c.ready_called == 1,
         "on_ready fired exactly once");
     ok (c.ready_err == 0,
-        "on_ready reported success (gdb >= %d.%d)", GDB_MIN_MAJOR,
-        GDB_MIN_MINOR);
+        "on_ready reported success (attached, gdb >= %d.%d)",
+        GDB_MIN_MAJOR, GDB_MIN_MINOR);
+    ok (c.stopped_seen > 0,
+        "an async *stopped was delivered on_async");
+    ok (mi_driver_is_stopped (d),
+        "mi_driver_is_stopped true after the attach *stopped");
 
-    mi_driver_destroy (d);
+    mi_driver_destroy (d);          /* detaches gdb; toy resumes */
+    kill (toy, SIGKILL);
+    waitpid (toy, NULL, 0);
     flux_watcher_destroy (tmo);
     flux_reactor_destroy (r);
 }
@@ -159,9 +237,9 @@ int main (int argc, char **argv)
 
     test_badarg ();
 
-    skip (!gdb_usable (), 8, "no usable gdb (>= %d.%d) found in PATH",
+    skip (!gdb_usable (), 11, "no usable gdb (>= %d.%d) found in PATH",
           GDB_MIN_MAJOR, GDB_MIN_MINOR);
-    test_startup ();
+    test_attach ();
     end_skip;
 
     done_testing ();

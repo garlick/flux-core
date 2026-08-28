@@ -12,9 +12,9 @@
  *
  * This slice spawns `gdb --interpreter=mi3 -nx` on a reactor, drains its
  * stdout through mi_stream/mi_parse without ever blocking (design §3.3/§7.1),
- * reads the gdb version and enforces the 9.1 minimum, and tears the subprocess
- * down cleanly.  The attach sequence, per-target stopped/running state, async
- * delivery, and the token-correlated command API are added in later slices.
+ * runs the async startup + attach sequence, tracks per-target stopped/running
+ * state, delivers unsolicited async records, and tears the subprocess down
+ * cleanly.  The token-correlated per-command API is added in a later slice.
  * See mi_driver.h for the API.
  *
  * MI version: this driver pins mi3 (gdb >= 9.1).  mi3 emits well-formed
@@ -22,16 +22,22 @@
  * fix-multi-location-breakpoint-output workaround (§3.7) is not needed and is
  * not used; that maintenance setting has also been removed in current gdb.
  *
- * Startup state machine (this slice):
+ * Startup state machine.  MI drives one command at a time: a command is
+ * written to gdb's stdin and the *next* ^result record is its reply (async
+ * *exec / =notify records interleave but never carry a ^ class), so a single
+ * step index correlates replies without token bookkeeping (that is the next
+ * slice's job).  While in STARTUP the driver walks:
  *
- *   STARTUP: gdb spawned; the driver has written "-gdb-version" to gdb's
- *            stdin.  gdb streams its version banner as ~console records
- *            (the version is latched from the "GNU gdb ... X.Y" line) and
- *            terminates the reply with a ^result record.  On that first
- *            ^result the driver decides the version gate and fires on_ready:
- *            READY (err == 0) if the version is >= 9.1, else FAILED.
- *   READY:   on_ready(0) fired; an unexpected gdb exit now fires on_exit.
- *   FAILED:  on_ready(err) fired; the driver is inert.
+ *   -gdb-version      -> latch the version from the ~console banner, then gate
+ *                        it (>= 9.1); a failure fires on_ready(err).
+ *   -gdb-set mi-async 1  (execution commands return immediately; §3.1)
+ *   -gdb-set non-stop on (examine one thread while others run; §3.1)
+ *   -target-attach <pid> -> on ^done, fire on_ready(0) => READY.
+ *
+ * Any startup command answering ^error (e.g. attach denied by ptrace_scope)
+ * fires on_ready(err).  After READY, unsolicited *stopped / *running update
+ * the stopped flag (§3.3) and, with all =notify/+status records, are delivered
+ * to on_async.  An unexpected gdb exit fires on_exit.
  */
 
 #if HAVE_CONFIG_H
@@ -45,9 +51,11 @@
 #include <string.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <jansson.h>
 
 #include <flux/core.h>
 
+#include "ccan/str/str.h"
 #include "mi_driver.h"
 #include "mi_stream.h"
 
@@ -58,23 +66,34 @@ extern char **environ;
 #define MI_DRIVER_GDB_VERSION_MINOR 1
 
 enum mi_driver_state {
-    MI_DRIVER_STARTUP,      /* awaiting the -gdb-version ^result           */
-    MI_DRIVER_READY,        /* on_ready(0) fired                           */
+    MI_DRIVER_STARTUP,      /* walking the startup + attach sequence       */
+    MI_DRIVER_READY,        /* attached; on_ready(0) fired                 */
     MI_DRIVER_FAILED,       /* on_ready(err != 0) fired, or gdb died early */
+};
+
+/* Startup step: which command's ^result the driver is awaiting. */
+enum mi_driver_step {
+    STEP_VERSION,           /* -gdb-version        */
+    STEP_MI_ASYNC,          /* -gdb-set mi-async 1 */
+    STEP_NON_STOP,          /* -gdb-set non-stop on */
+    STEP_ATTACH,            /* -target-attach <pid> */
+    STEP_DONE,
 };
 
 struct mi_driver {
     flux_reactor_t *r;
-    pid_t pid;                      /* target pid (attach is a later slice) */
+    pid_t pid;                      /* target pid to attach to              */
     mi_driver_ops_t ops;
     void *arg;
     flux_cmd_t *cmd;
     flux_subprocess_t *gdb;
     struct mi_stream *stream;
     enum mi_driver_state state;
+    enum mi_driver_step step;       /* startup step awaiting a ^result      */
     unsigned version_major;
     unsigned version_minor;
     bool have_version;
+    bool stopped;                   /* target stopped (from *exec records)  */
     bool exit_notified;             /* on_exit has fired (fire at most once) */
 };
 
@@ -136,14 +155,16 @@ static void notify_exit (struct mi_driver *d)
     }
 }
 
-/* Decide the version gate on the first ^result following -gdb-version. */
-static void gate_version (struct mi_driver *d)
+/* Check the gate on the ^result following -gdb-version.  On failure, fire
+ * on_ready(err) and return false; on success return true. */
+static bool version_gate_ok (struct mi_driver *d)
 {
     if (!d->have_version) {
         fprintf (stderr, "mi_driver: could not determine gdb version\n");
         finish_startup (d, EPROTO);
+        return false;
     }
-    else if (!version_ok (d->version_major, d->version_minor)) {
+    if (!version_ok (d->version_major, d->version_minor)) {
         fprintf (stderr,
                  "mi_driver: gdb >= %d.%d required, found %u.%u\n",
                  MI_DRIVER_GDB_VERSION_MAJOR,
@@ -151,9 +172,99 @@ static void gate_version (struct mi_driver *d)
                  d->version_major,
                  d->version_minor);
         finish_startup (d, ENOTSUP);
+        return false;
     }
-    else
-        finish_startup (d, 0);
+    return true;
+}
+
+/* If rec is a ^error, log gdb's message, fail startup, and return true. */
+static bool result_is_error (struct mi_driver *d, const struct mi_record *rec)
+{
+    const char *cls = mi_record_class (rec);
+    json_t *results;
+    const char *msg = NULL;
+
+    if (!cls || !streq (cls, "error"))
+        return false;
+    if ((results = mi_record_results (rec)))
+        (void)json_unpack (results, "{s:s}", "msg", &msg);
+    fprintf (stderr, "mi_driver: gdb: %s\n", msg ? msg : "command failed");
+    finish_startup (d, EPROTO);
+    return true;
+}
+
+/* Write one MI command (a newline is appended) to gdb's stdin. */
+static int gdb_write (struct mi_driver *d, const char *cmd)
+{
+    if (flux_subprocess_write (d->gdb, "stdin", cmd, strlen (cmd)) < 0
+        || flux_subprocess_write (d->gdb, "stdin", "\n", 1) < 0)
+        return -1;
+    return 0;
+}
+
+/* Issue the command for step `next` and record that we now await its reply.
+ * On a write failure, fail startup. */
+static void send_step (struct mi_driver *d,
+                       const char *cmd,
+                       enum mi_driver_step next)
+{
+    if (gdb_write (d, cmd) < 0) {
+        finish_startup (d, errno);
+        return;
+    }
+    d->step = next;
+}
+
+static void send_attach (struct mi_driver *d)
+{
+    char cmd[64];
+
+    snprintf (cmd, sizeof (cmd), "-target-attach %ld", (long)d->pid);
+    send_step (d, cmd, STEP_ATTACH);
+}
+
+/* Advance the startup sequence on a ^result record. */
+static void startup_advance (struct mi_driver *d, const struct mi_record *rec)
+{
+    if (result_is_error (d, rec))       /* fired on_ready(err) already */
+        return;
+    switch (d->step) {
+        case STEP_VERSION:
+            if (version_gate_ok (d))
+                send_step (d, "-gdb-set mi-async 1", STEP_MI_ASYNC);
+            break;
+        case STEP_MI_ASYNC:
+            send_step (d, "-gdb-set non-stop on", STEP_NON_STOP);
+            break;
+        case STEP_NON_STOP:
+            send_attach (d);
+            break;
+        case STEP_ATTACH:
+            d->step = STEP_DONE;
+            finish_startup (d, 0);      /* attached and ready */
+            break;
+        default:
+            break;
+    }
+}
+
+/* Update stopped/running state from an *exec record (§3.3). */
+static void update_run_state (struct mi_driver *d, const struct mi_record *rec)
+{
+    const char *cls = mi_record_class (rec);
+
+    if (cls) {
+        if (streq (cls, "stopped"))
+            d->stopped = true;
+        else if (streq (cls, "running"))
+            d->stopped = false;
+    }
+}
+
+static void deliver_async (struct mi_driver *d, const struct mi_record *rec)
+{
+    if (d->ops.on_async)
+        d->ops.on_async (d, rec, d->arg);
 }
 
 static void handle_record (struct mi_driver *d, const struct mi_record *rec)
@@ -174,13 +285,23 @@ static void handle_record (struct mi_driver *d, const struct mi_record *rec)
             }
             break;
         case MI_RECORD_RESULT:
-            /* First ^result terminates the -gdb-version reply. */
+            /* A command reply.  During startup it drives the sequence; the
+             * token-correlated command API (next slice) will consume replies
+             * once READY. */
             if (d->state == MI_DRIVER_STARTUP)
-                gate_version (d);
+                startup_advance (d, rec);
+            break;
+        case MI_RECORD_EXEC:
+            update_run_state (d, rec);
+            deliver_async (d, rec);
+            break;
+        case MI_RECORD_STATUS:
+        case MI_RECORD_NOTIFY:
+            deliver_async (d, rec);
             break;
         default:
-            /* EXEC/STATUS/NOTIFY/other stream/prompt records are not acted on
-             * in this slice (no attach yet, so none of interest occur). */
+            /* Console (handled above), target/log streams, and the prompt are
+             * not acted on. */
             break;
     }
 }
@@ -254,7 +375,6 @@ struct mi_driver *mi_driver_create (flux_reactor_t *r,
 {
     struct mi_driver *d;
     char *av[] = { "gdb", "--interpreter=mi3", "-nx", NULL };
-    const char *version_cmd = "-gdb-version\n";
     flux_subprocess_ops_t subops = {
         .on_stdout = gdb_stdout_cb,
         .on_stderr = gdb_stderr_cb,
@@ -274,6 +394,7 @@ struct mi_driver *mi_driver_create (flux_reactor_t *r,
         d->ops = *ops;
     d->arg = arg;
     d->state = MI_DRIVER_STARTUP;
+    d->step = STEP_VERSION;
     if (!(d->stream = mi_stream_create ()))
         goto error;
     if (!(d->cmd = flux_cmd_create (3, av, environ)))
@@ -282,13 +403,11 @@ struct mi_driver *mi_driver_create (flux_reactor_t *r,
         goto error;
     if (flux_subprocess_aux_set (d->gdb, "mi_driver", d, NULL) < 0)
         goto error;
-    /* Ask gdb its version; its ^result terminates the reply and drives the
-     * version gate.  Writing now is safe: a local subprocess is RUNNING on
-     * return from flux_local_exec() and the write buffers into the reactor. */
-    if (flux_subprocess_write (d->gdb,
-                               "stdin",
-                               version_cmd,
-                               strlen (version_cmd)) < 0)
+    /* Kick off the startup sequence with -gdb-version; its ^result gates the
+     * version and then walks mi-async -> non-stop -> attach.  Writing now is
+     * safe: a local subprocess is RUNNING on return from flux_local_exec() and
+     * the write buffers into the reactor. */
+    if (gdb_write (d, "-gdb-version") < 0)
         goto error;
     return d;
 error:
@@ -315,6 +434,11 @@ void mi_driver_destroy (struct mi_driver *d)
 pid_t mi_driver_pid (const struct mi_driver *d)
 {
     return d ? d->pid : -1;
+}
+
+bool mi_driver_is_stopped (const struct mi_driver *d)
+{
+    return d ? d->stopped : false;
 }
 
 /*
