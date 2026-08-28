@@ -47,7 +47,9 @@ libmpir_la_SOURCES = \
 
 libdebug_la_SOURCES = \
 	debug/mi_parse.c \
-	debug/mi_parse.h
+	debug/mi_parse.h \
+	debug/mi_stream.c \
+	debug/mi_stream.h
 
 
 fluxinclude_HEADERS = \
@@ -165,7 +167,8 @@ TESTS = \
 	mpir/test_rangelist.t \
 	mpir/test_nodelist.t \
 	mpir/test_proctable.t \
-	debug/test_mi_parse.t
+	debug/test_mi_parse.t \
+	debug/test_mi_stream.t
 
 test_ldadd = \
 	$(top_builddir)/src/common/libflux-core.la \
@@ -250,6 +253,14 @@ debug_test_mi_parse_t_LDADD = \
 	$(builddir)/libdebug.la \
 	$(test_ldadd)
 debug_test_mi_parse_t_LDFLAGS = \
+	$(test_ldflags)
+
+debug_test_mi_stream_t_SOURCES = debug/test/mi_stream.c
+debug_test_mi_stream_t_CPPFLAGS = $(test_cppflags)
+debug_test_mi_stream_t_LDADD = \
+	$(builddir)/libdebug.la \
+	$(test_ldadd)
+debug_test_mi_stream_t_LDFLAGS = \
 	$(test_ldflags)
 
 test_mustache_t_SOURCES = \
