@@ -198,6 +198,54 @@ static void group_reset (struct group_ctx *g, flux_reactor_t *r)
     g->r = r;
 }
 
+/* Poll a rank's status until it reaches `want` state, driving the reactor so
+ * gdb's exec async records (running / stopped) are processed.  The interrupt /
+ * resume transition is observable via debug_session_status
+ * (mi_driver_is_stopped), but arrives after the command ^result, so the test
+ * must let it settle.  The 30s watchdog backstops a transition that never
+ * happens. */
+struct wait_ctx {
+    struct debug_session *s;
+    int rank;
+    const char *want;
+    int matched;
+};
+
+static void wait_cb (flux_reactor_t *r,
+                     flux_watcher_t *w,
+                     int revents,
+                     void *arg)
+{
+    struct wait_ctx *wc = arg;
+    json_t *st = debug_session_status (wc->s, &wc->rank, 1);
+    json_t *e = st ? result_find (st, wc->rank) : NULL;
+    const char *state = NULL;
+
+    if (e)
+        (void)json_unpack (e, "{s:s}", "state", &state);
+    if (state && streq (state, wc->want)) {
+        wc->matched = 1;
+        flux_reactor_stop (r);
+    }
+    json_decref (st);
+}
+
+static int wait_state (struct debug_session *s,
+                       flux_reactor_t *r,
+                       int rank,
+                       const char *want)
+{
+    struct wait_ctx wc = { .s = s, .rank = rank, .want = want, .matched = 0 };
+    flux_watcher_t *w;
+
+    if (!(w = flux_timer_watcher_create (r, 0.02, 0.05, wait_cb, &wc)))
+        return 0;
+    flux_watcher_start (w);
+    flux_reactor_run (r, 0);
+    flux_watcher_destroy (w);
+    return wc.matched;
+}
+
 /* Attach two toy targets in one group op and confirm the group callback fires
  * exactly once with both ranks attached and stopped (attach yields *stopped). */
 static void test_attach (void)
@@ -327,6 +375,83 @@ static void test_attach (void)
         json_decref (st);
     }
 
+    /* --- resume / interrupt / detach lifecycle on rank 0 (§3.3, §7.3) --- */
+    {
+        int sel0[1] = { 0 };
+        json_t *st;
+        json_t *e0, *e1;
+        const char *s0 = NULL;
+        const char *s1 = NULL;
+
+        /* Resume rank 0; it runs (blocked in pause()) while rank 1 stays put. */
+        group_reset (&g, r);
+        ok (debug_session_command (s, sel0, 1, "-exec-continue", 30.,
+                                   group_cb, &g) == 0,
+            "debug_session_command (-exec-continue on rank 0) returns 0");
+        flux_reactor_run (r, 0);
+        ok (g.called == 1,
+            "resume command callback fired once");
+        ok (wait_state (s, r, 0, "running"),
+            "rank 0 is running after -exec-continue");
+
+        st = debug_session_status (s, NULL, 0);
+        e0 = result_find (st, 0);
+        e1 = result_find (st, 1);
+        if (e0)
+            (void)json_unpack (e0, "{s:s}", "state", &s0);
+        if (e1)
+            (void)json_unpack (e1, "{s:s}", "state", &s1);
+        ok (s0 && streq (s0, "running") && s1 && streq (s1, "stopped"),
+            "status shows rank 0 running and rank 1 stopped");
+        json_decref (st);
+
+        /* A target-accessing command on the running rank errors (§3.3), never
+         * hangs the gather. */
+        group_reset (&g, r);
+        ok (debug_session_command (s, sel0, 1, "-stack-list-frames", 30.,
+                                   group_cb, &g) == 0,
+            "debug_session_command on the running rank 0 returns 0");
+        flux_reactor_run (r, 0);
+        {
+            const char *cls = NULL;
+            const char *msg = NULL;
+            e0 = g.result ? result_find (g.result, 0) : NULL;
+            if (e0)
+                (void)json_unpack (e0, "{s:s s?s}",
+                                   "class", &cls, "msg", &msg);
+            ok (g.called == 1 && cls && streq (cls, "error")
+                && msg && strstr (msg, "running") != NULL,
+                "running rank 0: command errors with a running message (%s)",
+                msg ? msg : "");
+        }
+
+        /* Interrupt rank 0; it returns to stopped. */
+        group_reset (&g, r);
+        ok (debug_session_interrupt (s, sel0, 1, group_cb, &g) == 0,
+            "debug_session_interrupt (rank 0) returns 0");
+        flux_reactor_run (r, 0);
+        ok (g.called == 1,
+            "interrupt callback fired once");
+        ok (wait_state (s, r, 0, "stopped"),
+            "rank 0 returns to stopped after interrupt");
+
+        /* Detach rank 0; it leaves the map, rank 1 remains. */
+        group_reset (&g, r);
+        ok (debug_session_detach (s, sel0, 1, group_cb, &g) == 0,
+            "debug_session_detach (rank 0) returns 0");
+        ok (g.called == 1,
+            "detach callback fired once (synchronous)");
+        ok (g.result != NULL && json_array_size (g.result) == 1
+            && result_find (g.result, 0) != NULL,
+            "detach reported rank 0 done");
+
+        st = debug_session_status (s, NULL, 0);
+        ok (st != NULL && json_array_size (st) == 1
+            && result_find (st, 0) == NULL && result_find (st, 1) != NULL,
+            "after detach, status lists only rank 1");
+        json_decref (st);
+    }
+
     json_decref (g.result);
     debug_session_destroy (s);      /* SIGKILLs each gdb; kernel auto-detaches */
     kill (toy0, SIGKILL);
@@ -357,7 +482,7 @@ int main (int argc, char **argv)
 
     test_badarg ();
 
-    skip (!gdb_usable (), 26, "no usable gdb (>= %d.%d) found in PATH",
+    skip (!gdb_usable (), 39, "no usable gdb (>= %d.%d) found in PATH",
           GDB_MIN_MAJOR, GDB_MIN_MINOR);
     test_attach ();
     end_skip;

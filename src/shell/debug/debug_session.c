@@ -109,6 +109,21 @@ static struct debug_target *target_find (struct debug_session *s, int rank)
     return NULL;
 }
 
+/* Unlink t from the session map (no-op if not present). */
+static void target_unlink (struct debug_session *s, struct debug_target *t)
+{
+    struct debug_target **pp = &s->targets;
+
+    while (*pp) {
+        if (*pp == t) {
+            *pp = t->next;
+            t->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
 static void target_destroy (struct debug_target *t)
 {
     if (t) {
@@ -475,6 +490,65 @@ int debug_session_command (struct debug_session *s,
                            void *arg)
 {
     return session_fanout (s, ranks, n, mi, timeout, cb, arg);
+}
+
+int debug_session_interrupt (struct debug_session *s,
+                             const int *ranks,
+                             size_t n,
+                             debug_session_cb cb,
+                             void *arg)
+{
+    /* -exec-interrupt returns ^done immediately (the *stopped follows async);
+     * gather the ^results like a command.  No per-command timeout. */
+    return session_fanout (s, ranks, n, "-exec-interrupt", 0., cb, arg);
+}
+
+/* Detach one rank: report its last observed state, then unlink and destroy its
+ * driver (SIGKILLs gdb; the kernel auto-detaches the target, §7.3).  A rank not
+ * in the map is an idempotent no-op reporting "unresponsive". */
+static void detach_one (struct debug_session *s,
+                        struct debug_op *op,
+                        struct debug_target *t,
+                        int rank)
+{
+    if (!t) {
+        op_add_status (op, rank, "unresponsive", 0);
+        return;
+    }
+    op_add_status (op, t->rank, target_state_str (t), 0);
+    target_unlink (s, t);
+    target_destroy (t);
+}
+
+int debug_session_detach (struct debug_session *s,
+                          const int *ranks,
+                          size_t n,
+                          debug_session_cb cb,
+                          void *arg)
+{
+    struct debug_op *op;
+    size_t i;
+
+    if (!s || (n > 0 && !ranks)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(op = op_create (s, cb, arg)))
+        return -1;
+    /* Detach is synchronous (no reactor round-trip): the op stays at zero
+     * outstanding and op_check_done() fires the group callback once below. */
+    if (ranks) {
+        for (i = 0; i < n; i++)
+            detach_one (s, op, target_find (s, ranks[i]), ranks[i]);
+    }
+    else {
+        struct debug_target *t;
+        /* detach_one unlinks the head each pass, so the list drains. */
+        while ((t = s->targets))
+            detach_one (s, op, t, t->rank);
+    }
+    op_check_done (op);
+    return 0;
 }
 
 /* True if `rank` is present in the ranks[0..n) selection. */
