@@ -10,12 +10,17 @@
 
 /* mi_driver.c - asynchronous gdb/MI driver object
  *
- * This slice spawns `gdb --interpreter=mi2 -nx` on a reactor, drains its
+ * This slice spawns `gdb --interpreter=mi3 -nx` on a reactor, drains its
  * stdout through mi_stream/mi_parse without ever blocking (design §3.3/§7.1),
- * reads the gdb version and enforces the 8.2 minimum (§3.7), and tears the
- * subprocess down cleanly.  The attach sequence, per-target stopped/running
- * state, async delivery, and the token-correlated command API are added in
- * later slices.  See mi_driver.h for the API.
+ * reads the gdb version and enforces the 9.1 minimum, and tears the subprocess
+ * down cleanly.  The attach sequence, per-target stopped/running state, async
+ * delivery, and the token-correlated command API are added in later slices.
+ * See mi_driver.h for the API.
+ *
+ * MI version: this driver pins mi3 (gdb >= 9.1).  mi3 emits well-formed
+ * multi-location breakpoint output natively, so the mi2-era
+ * fix-multi-location-breakpoint-output workaround (§3.7) is not needed and is
+ * not used; that maintenance setting has also been removed in current gdb.
  *
  * Startup state machine (this slice):
  *
@@ -24,7 +29,7 @@
  *            (the version is latched from the "GNU gdb ... X.Y" line) and
  *            terminates the reply with a ^result record.  On that first
  *            ^result the driver decides the version gate and fires on_ready:
- *            READY (err == 0) if the version is >= 8.2, else FAILED.
+ *            READY (err == 0) if the version is >= 9.1, else FAILED.
  *   READY:   on_ready(0) fired; an unexpected gdb exit now fires on_exit.
  *   FAILED:  on_ready(err) fired; the driver is inert.
  */
@@ -48,10 +53,9 @@
 
 extern char **environ;
 
-/* gdb minimum version (§3.7): the oldest gdb in the CI/deployment matrix
- * (el8 / TOSS 4). */
-#define MI_DRIVER_GDB_VERSION_MAJOR 8
-#define MI_DRIVER_GDB_VERSION_MINOR 2
+/* gdb minimum version: mi3 (the pinned MI dialect) first appeared in gdb 9.1. */
+#define MI_DRIVER_GDB_VERSION_MAJOR 9
+#define MI_DRIVER_GDB_VERSION_MINOR 1
 
 enum mi_driver_state {
     MI_DRIVER_STARTUP,      /* awaiting the -gdb-version ^result           */
@@ -249,7 +253,7 @@ struct mi_driver *mi_driver_create (flux_reactor_t *r,
                                     void *arg)
 {
     struct mi_driver *d;
-    char *av[] = { "gdb", "--interpreter=mi2", "-nx", NULL };
+    char *av[] = { "gdb", "--interpreter=mi3", "-nx", NULL };
     const char *version_cmd = "-gdb-version\n";
     flux_subprocess_ops_t subops = {
         .on_stdout = gdb_stdout_cb,

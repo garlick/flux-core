@@ -23,9 +23,9 @@
 #include "src/common/libtap/tap.h"
 #include "debug/mi_driver.h"
 
-/* gdb minimum version this driver requires (§3.7). */
-#define GDB_MIN_MAJOR 8
-#define GDB_MIN_MINOR 2
+/* gdb minimum version this driver requires (mi3 first appeared in gdb 9.1). */
+#define GDB_MIN_MAJOR 9
+#define GDB_MIN_MINOR 1
 
 /* Extract the last "N.N" match from a line (same heuristic as the driver). */
 static int parse_version (const char *s, unsigned *major, unsigned *minor)
@@ -48,7 +48,7 @@ static int parse_version (const char *s, unsigned *major, unsigned *minor)
     return found ? 0 : -1;
 }
 
-/* Probe PATH for a usable gdb (>= 8.2) so the suite skips cleanly on images
+/* Probe PATH for a usable gdb (>= 9.1) so the suite skips cleanly on images
  * without gdb or with one too old, and runs for real otherwise. */
 static int gdb_usable (void)
 {
@@ -98,7 +98,7 @@ static void timeout_cb (flux_reactor_t *r,
 }
 
 /* Spawn gdb, run the startup/version-gate sequence, and confirm on_ready fires
- * once with success on this (>= 8.2) gdb, then tear down cleanly. */
+ * once with success on this (>= 9.1) gdb, then tear down cleanly. */
 static void test_startup (void)
 {
     flux_reactor_t *r;

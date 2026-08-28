@@ -17,10 +17,11 @@
 #include "mi_stream.h"
 
 /* Asynchronous gdb/MI driver object (design §3.1, §3.4, §7.1).  One driver
- * spawns and drives one `gdb --interpreter=mi2` subprocess on a caller-supplied
+ * spawns and drives one `gdb --interpreter=mi3` subprocess on a caller-supplied
  * reactor, feeding gdb's stdout through mi_stream/mi_parse.  It never blocks
  * reading MI output: all I/O is event-driven on the reactor, because blocking
- * gdb's own loop starves async delivery (§3.3).
+ * gdb's own loop starves async delivery (§3.3).  The MI dialect is pinned to
+ * mi3 (gdb >= 9.1), whose multi-location breakpoint output is well-formed.
  *
  * The driver takes a flux_reactor_t (not a flux_shell_t) so it can be driven by
  * a unit test with its own reactor.  One gdb per target pid (§3.4); multi-
@@ -28,9 +29,9 @@
  *
  * NOTE (incremental): this is the first slice of the driver.  It implements
  * spawn, the stdout drain loop, the gdb version read + minimum-version gate
- * (§3.7), and teardown.  The attach sequence, per-target stopped/running
- * state, unsolicited async delivery, and the token-correlated command API are
- * added in later slices; see the roadmap in WORKPLAN/DESIGN.
+ * (9.1, for mi3), and teardown.  The attach sequence, per-target
+ * stopped/running state, unsolicited async delivery, and the token-correlated
+ * command API are added in later slices; see the roadmap in WORKPLAN/DESIGN.
  */
 
 struct mi_driver;
@@ -38,7 +39,7 @@ struct mi_driver;
 /* Startup sequence completed.  err == 0 => the driver is ready; err != 0 =>
  * startup failed and the driver is unusable (spawn/exec failure, gdb exited
  * before becoming ready, gdb version could not be determined, or gdb is older
- * than the 8.2 minimum (§3.7)).  Fires exactly once.
+ * than the 9.1 minimum required for mi3).  Fires exactly once.
  *
  * (This slice fires on_ready after the version gate; a later slice moves it to
  * fire after the -target-attach step.)
@@ -54,7 +55,7 @@ typedef struct {
     mi_driver_exit_f on_exit;
 } mi_driver_ops_t;
 
-/* Spawn `gdb --interpreter=mi2 -nx` on reactor r and begin the async startup
+/* Spawn `gdb --interpreter=mi3 -nx` on reactor r and begin the async startup
  * sequence.  `pid` is the target process the driver will attach to in a later
  * slice; it is recorded now (see mi_driver_pid()) but not yet attached.
  * Callbacks in `ops` (copied) fire later from the reactor; `arg` is passed
