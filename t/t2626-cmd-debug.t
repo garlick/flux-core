@@ -4,7 +4,7 @@ test_description='Test the flux debug command against the tier-2 gdb service'
 
 . `dirname $0`/sharness.sh
 
-test_under_flux 1 job
+test_under_flux 2 job
 
 export FLUX_PYCLI_LOGLEVEL=10
 
@@ -112,6 +112,18 @@ test_expect_success GDB 'flux debug attach/exec/cont/interrupt/detach cycle' '
 	flux debug detach $id &&
 	flux debug status $id >det.out &&
 	grep -q "No tasks are attached" det.out &&
+	flux cancel $id
+'
+
+test_expect_success GDB 'flux debug fans out across multiple shells' '
+	id=$(flux submit -N2 -n2 ./target.py) &&
+	flux job wait-event -t 20 -p exec $id shell.start >/dev/null &&
+	flux debug stackdump $id >mn.out 2>&1 &&
+	test_debug "cat mn.out" &&
+	grep -q "=== rank 0" mn.out &&
+	grep -q "=== rank 1" mn.out &&
+	flux debug status $id >mns.out &&
+	grep -q "No tasks are attached" mns.out &&
 	flux cancel $id
 '
 
