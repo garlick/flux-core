@@ -115,6 +115,7 @@ flux_shell_SOURCES = \
 	stage-in.c \
 	mpir/mpir.c \
 	mpir/ptrace.c \
+	debug/debug.c \
 	mustache.h \
 	mustache.c \
 	doom.c \
@@ -138,6 +139,7 @@ endif
 flux_shell_LDADD = \
 	$(builddir)/libshell.la \
 	$(builddir)/libmpir.la \
+	$(builddir)/libdebug.la \
 	$(top_builddir)/src/common/libjob/libjob.la \
 	$(top_builddir)/src/common/librlist/librlist-hwloc.la \
 	$(top_builddir)/src/common/librlist/librlist.la \
