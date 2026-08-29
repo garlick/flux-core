@@ -267,6 +267,7 @@ TESTSCRIPTS = \
 	t2623-job-shell-oom.t \
 	t2624-job-shell-coprocess.t \
 	t2625-job-shell-debug.t \
+	t2626-cmd-debug.t \
 	t2710-python-cli-submit.t \
 	t2711-python-cli-run.t \
 	t2713-python-cli-bulksubmit.t \
