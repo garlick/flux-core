@@ -127,6 +127,22 @@ test_expect_success GDB 'flux debug fans out across multiple shells' '
 	flux cancel $id
 '
 
+test_expect_success GDB 'flux debug --reduce collapses identical replies' '
+	id=$(flux submit -N2 -n2 ./target.py) &&
+	flux job wait-event -t 20 -p exec $id shell.start >/dev/null &&
+	flux debug attach $id >/dev/null &&
+	flux debug status --reduce $id >red.out &&
+	test_debug "cat red.out" &&
+	grep -qE "0-1 .*stopped" red.out &&
+	flux debug exec --reduce --mi "-data-evaluate-expression 21+21" \
+	    $id >rede.out &&
+	test_debug "cat rede.out" &&
+	grep -q "ranks 0-1" rede.out &&
+	grep -q "42" rede.out &&
+	flux debug detach $id &&
+	flux cancel $id
+'
+
 # Requires a permissive ptrace policy: with stop-tasks-in-exec the task is
 # frozen before it can opt in, so the sibling gdb can only attach when the
 # kernel already allows it (ptrace_scope=0, as on typical compute nodes).

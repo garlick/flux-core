@@ -28,6 +28,7 @@ import sys
 import flux
 import flux.util
 from flux.cli.argparse import FluxArgumentParser
+from flux.idset import IDset
 from flux.job import JobID, event_wait, job_kvs_lookup
 from flux.resource import Rv1Set
 
@@ -95,34 +96,77 @@ class DebugSession:
         return self.fanout("command", payload, "results")
 
 
+def _entry_idset(entry):
+    """The rank identity of an entry as an IDset: 'ranks' set or 'rank'."""
+    if "ranks" in entry:
+        return IDset(str(entry["ranks"]))
+    if "rank" in entry:
+        return IDset(int(entry["rank"]))
+    return IDset()
+
+
+def _first_rank(entry):
+    ids = list(_entry_idset(entry))
+    return ids[0] if ids else -1
+
+
 def _by_rank(entries):
-    return sorted(entries, key=lambda e: e.get("rank", -1))
+    return sorted(entries, key=_first_rank)
+
+
+def _ident(entry):
+    """Label an entry by its rank (unreduced) or ranks idset (reduced)."""
+    if "ranks" in entry:
+        return f"ranks {entry['ranks']}"
+    return f"rank {entry.get('rank', '?')}"
+
+
+def reduce_entries(entries):
+    """Client-side equivalence-class merge (mirrors the C debug_reduce).
+
+    Group entries that are identical except for their rank identity, union
+    their ranks into an idset, and emit [{ranks, <fields>}] ordered by lowest
+    rank.  This also merges identical results *across* shells, so it is what
+    reduces a multi-shell fan-out; being idset-keyed, it is re-reducible.
+    """
+    classes = {}
+    for entry in entries:
+        ids = _entry_idset(entry)
+        fields = {k: v for k, v in entry.items() if k not in ("rank", "ranks")}
+        key = json.dumps(fields, sort_keys=True)
+        if key in classes:
+            classes[key] = (classes[key][0] | ids, fields)
+        else:
+            classes[key] = (ids, fields)
+    out = []
+    for ids, fields in classes.values():
+        out.append({**fields, "ranks": str(ids)})
+    return sorted(out, key=_first_rank)
 
 
 def render_status(targets):
     if not targets:
         print("No tasks are attached.")
         return
-    print(f"{'RANK':>6}  {'ATTACHED':>8}  STATE")
+    print(f"{'RANK(S)':>8}  {'ATTACHED':>8}  STATE")
     for target in _by_rank(targets):
-        print(
-            f"{target['rank']:>6}  {str(target['attached']):>8}  " f"{target['state']}"
-        )
+        ident = target["ranks"] if "ranks" in target else str(target["rank"])
+        print(f"{ident:>8}  {str(target['attached']):>8}  {target['state']}")
 
 
 def render_states(results):
-    """Render attach/detach {rank, state, err} entries."""
+    """Render attach/detach {rank|ranks, state, err} entries."""
     for result in _by_rank(results):
         err = result.get("err", 0)
         suffix = "" if err == 0 else f" (err {err})"
-        print(f"rank {result['rank']}: {result['state']}{suffix}")
+        print(f"{_ident(result)}: {result['state']}{suffix}")
 
 
 def render_results(results):
-    """Render command/interrupt {rank, state, class, result|msg} entries."""
+    """Render command/interrupt {rank|ranks, state, class, result|msg}."""
     for result in _by_rank(results):
         head = (
-            f"rank {result['rank']} [{result.get('state', '?')}] "
+            f"{_ident(result)} [{result.get('state', '?')}] "
             f"^{result.get('class', '?')}"
         )
         if "msg" in result:
@@ -136,7 +180,7 @@ def render_results(results):
 def render_stacks(results):
     """Render -stack-list-frames output as a per-rank backtrace."""
     for result in _by_rank(results):
-        print(f"=== rank {result['rank']} [{result.get('state', '?')}] ===")
+        print(f"=== {_ident(result)} [{result.get('state', '?')}] ===")
         stack = None
         if result.get("class") == "done" and isinstance(result.get("result"), dict):
             stack = result["result"].get("stack")
@@ -180,7 +224,12 @@ def parse_args():
         sub.add_argument(
             "--json",
             action="store_true",
-            help="print the raw per-rank JSON instead of a table",
+            help="print the raw JSON instead of a table",
+        )
+        sub.add_argument(
+            "--reduce",
+            action="store_true",
+            help="merge ranks with identical results into idset-keyed classes",
         )
 
     add_common(subparsers.add_parser("status", help="show per-task debug state"))
@@ -238,6 +287,8 @@ def main():
     session = DebugSession(flux.Flux(), args.jobid)
 
     def emit(data, render):
+        if args.reduce:
+            data = reduce_entries(data)
         if args.json:
             print(json.dumps(data, indent=2))
         else:
