@@ -53,7 +53,9 @@ libdebug_la_SOURCES = \
 	debug/mi_driver.c \
 	debug/mi_driver.h \
 	debug/debug_session.c \
-	debug/debug_session.h
+	debug/debug_session.h \
+	debug/debug_reduce.c \
+	debug/debug_reduce.h
 
 
 fluxinclude_HEADERS = \
@@ -176,7 +178,8 @@ TESTS = \
 	debug/test_mi_parse.t \
 	debug/test_mi_stream.t \
 	debug/test_mi_driver.t \
-	debug/test_debug_session.t
+	debug/test_debug_session.t \
+	debug/test_debug_reduce.t
 
 test_ldadd = \
 	$(top_builddir)/src/common/libflux-core.la \
@@ -285,6 +288,14 @@ debug_test_debug_session_t_LDADD = \
 	$(builddir)/libdebug.la \
 	$(test_ldadd)
 debug_test_debug_session_t_LDFLAGS = \
+	$(test_ldflags)
+
+debug_test_debug_reduce_t_SOURCES = debug/test/debug_reduce.c
+debug_test_debug_reduce_t_CPPFLAGS = $(test_cppflags)
+debug_test_debug_reduce_t_LDADD = \
+	$(builddir)/libdebug.la \
+	$(test_ldadd)
+debug_test_debug_reduce_t_LDFLAGS = \
 	$(test_ldflags)
 
 test_mustache_t_SOURCES = \
