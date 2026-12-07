@@ -16,6 +16,10 @@ if ! busctl --user status >/dev/null; then
 	skip_all="user dbus is not running"
 	test_done
 fi
+if ! busctl status >/dev/null; then
+	skip_all="system dbus is not running"
+	test_done
+fi
 
 test_under_flux 1 minimal -Slog-stderr-level=1
 
@@ -36,6 +40,7 @@ test_expect_success 'configure a private record directory' '
 '
 test_expect_success 'load sdbus,sdexec modules' '
 	flux exec flux module load sdbus &&
+	flux exec flux module load --name sdbus-sys sdbus system &&
 	flux exec flux module load sdexec
 '
 
@@ -101,7 +106,8 @@ test_expect_success 'strict policy with char-pts passes through raw specifier' '
 
 test_expect_success 'remove sdexec,sdbus modules' '
 	flux exec flux module remove sdexec &&
-	flux exec flux module remove sdbus
+	flux exec flux module remove sdbus &&
+	flux exec flux module remove sdbus-sys
 '
 
 test_done

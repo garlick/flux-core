@@ -17,6 +17,10 @@ if ! busctl --user status >/dev/null; then
 	skip_all="user dbus is not running"
 	test_done
 fi
+if ! busctl status >/dev/null; then
+	skip_all="system dbus is not running"
+	test_done
+fi
 if ! test_flux_security_version 0.14.0; then
 	skip_all="requires flux-security >= v0.14, got ${FLUX_SECURITY_VERSION}"
 	test_done
@@ -46,6 +50,7 @@ rkill="flux sproc kill -s sdexec"
 
 test_expect_success 'load sdbus,sdexec modules' '
 	flux exec flux module load sdbus &&
+	flux exec flux module load --name sdbus-sys sdbus system &&
 	flux exec flux module load sdexec
 '
 test_expect_success 'clear broker logs' '
@@ -82,7 +87,8 @@ test_expect_success 'shell stderr includes 10 distinct lines of data' '
 '
 test_expect_success 'remove sdexec,sdbus modules' '
 	flux exec flux module remove sdexec &&
-	flux exec flux module remove sdbus
+	flux exec flux module remove sdbus &&
+	flux exec flux module remove sdbus-sys
 '
 test_expect_success 'remove job-exec module' '
 	flux module remove job-exec

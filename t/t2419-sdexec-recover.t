@@ -17,6 +17,10 @@ if ! busctl --user status >/dev/null; then
 	skip_all="user dbus is not running"
 	test_done
 fi
+if ! busctl status >/dev/null; then
+	skip_all="system dbus is not running"
+	test_done
+fi
 if ! command -v systemd-run >/dev/null; then
 	skip_all="systemd-run is not available"
 	test_done
@@ -102,6 +106,7 @@ test_expect_success 'seed a stray orphan unit before loading sdexec' '
 '
 test_expect_success 'load sdbus,sdexec modules' '
 	flux module load sdbus &&
+	flux module load --name sdbus-sys sdbus system &&
 	flux module load sdexec
 '
 # A recordless orphan is adopted as bg,waitable with its label derived
@@ -385,6 +390,7 @@ test_expect_success 'requests are held while the sweep waits for sdbus' '
 # recovered only its own: a rank-blind sweep would cross-adopt.
 test_expect_success 'load sdbus,sdexec on rank 1' '
 	flux exec -r 1 flux module load sdbus &&
+	flux exec -r 1 flux module load --name sdbus-sys sdbus system &&
 	flux exec -r 1 flux module load sdexec
 '
 test_expect_success 'start one unit per rank and reload both sdexecs' '
@@ -412,7 +418,8 @@ test_expect_success 'reap the per-rank units' '
 '
 test_expect_success 'remove rank 1 modules' '
 	flux exec -r 1 flux module remove sdexec &&
-	flux exec -r 1 flux module remove sdbus
+	flux exec -r 1 flux module remove sdbus &&
+	flux exec -r 1 flux module remove sdbus-sys
 '
 # The seeded orphan was never started by sdexec, but it is adopted on the
 # same terms as any other leftover: killable and waitable by label.
@@ -422,7 +429,8 @@ test_expect_success 'the seeded orphan is killable and waitable by label' '
 '
 test_expect_success 'remove modules' '
 	flux module remove sdexec &&
-	flux module remove sdbus
+	flux module remove sdbus &&
+	flux module remove sdbus-sys
 '
 test_expect_success 'no records are left behind' '
 	ls $recdir >records.out &&
