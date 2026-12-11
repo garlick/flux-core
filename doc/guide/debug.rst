@@ -45,6 +45,89 @@ Example: run the broker under valgrind
 
   $ src/cmd/flux start --wrap=libtool,e,valgrind
 
+*********************************
+stack dumps of a running instance
+*********************************
+
+When an instance hangs, its own commands may hang too.  If the instance
+is a job, :man1:`flux-pdb` can still reach its brokers through the job
+shells of the enclosing instance.  Each broker module runs in a thread
+named after the module, so ``flux pdb stackdump --threads``
+can show what each module is doing on every broker.  Identical stacks
+are combined with ``--reduce``, so a broker
+that differs from the others stands out.
+
+Example: list the stacks of all threads on all brokers of job ƒABC123
+
+.. code-block::
+
+  $ flux pdb stackdump --reduce --threads='*' ƒABC123 | grep '^[0-9]'
+  0-3/ZMQbg/IO/0:
+  0-3/ZMQbg/Reaper:
+  0-3/config:
+  ...
+  0/flux-broker-0:
+  ...
+  2/flux-broker-2:
+  2/hang:
+  3/flux-broker-3:
+
+Each broker's main thread has its own name, so each appears on its own
+line.  Otherwise rank 2 is the only broker with an extra thread, running
+a module named ``hang``.
+
+Example: show the stacks of the ``hang`` and ``kvs`` threads
+
+.. code-block::
+
+  $ flux pdb stackdump --reduce --threads=hang,kvs ƒABC123
+  0-3/kvs:
+    #0 __syscall_cancel_arch at ../sysdeps/unix/sysv/linux/aarch64/syscall_cancel.S:54
+    ...
+    #7 flux_reactor_run at reactor.c:93
+    #8 mod_main at kvs.c:3117
+    #9 module_thread at module_thread.c:142
+    ...
+  2/hang:
+    #0 __syscall_cancel_arch at ../sysdeps/unix/sysv/linux/aarch64/syscall_cancel.S:50
+    ...
+    #3 __libc_pause at ../sysdeps/unix/sysv/linux/pause.c:31
+    #4 mod_main at module/hang.c:21
+    #5 module_thread at module_thread.c:142
+    ...
+
+A module thread that is idle waits in :func:`flux_reactor_run`.  The
+``hang`` module is blocked in :linux:man2:`pause` instead.
+
+Example: attach to all brokers and examine the ``hang`` thread on rank 2
+and the ``kvs`` thread on every broker interactively
+
+.. code-block::
+
+  $ flux pdb ƒABC123
+  pdb[all]> attach
+  0-3: stopped
+  pdb[all]> focus 2
+  pdb[2]> thread hang
+  pdb[2]> frame 4
+  pdb[2]> console frame
+  2:
+    #4  0x... in mod_main (h=<optimized out>, argc=<optimized out>, argv=<optimized out>) at module/hang.c:21
+    21      pause (); // pthreads(7) cancellation point
+  pdb[2]> focus all
+  pdb[all]> thread kvs
+  pdb[all]> frame 8
+  pdb[all]> print ctx->rank
+  0: 0
+  1: 1
+  2: 2
+  3: 3
+  pdb[all]> quit
+
+A thread selected by name is found in each broker, although its gdb
+thread id may differ from broker to broker.  The brokers are detached on
+``quit``.
+
 ***************
 message tracing
 ***************
