@@ -26,6 +26,7 @@ RUN apt-get update \
         ccache \
         lua5.2 \
         mpich \
+        gdb \
         valgrind \
         jq \
  && rm -rf /var/lib/apt/lists/*

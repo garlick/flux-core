@@ -17,6 +17,7 @@ RUN dnf -y install 'dnf-command(config-manager)' \
 	munge \
 	ccache \
 	lua \
+	gdb \
 	valgrind \
 	jq \
 	which \

@@ -41,6 +41,7 @@ RUN apk add \
     jq \
     aspell \
     aspell-en \
+    gdb \
     valgrind \
     linux-headers
 

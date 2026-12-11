@@ -35,6 +35,7 @@ RUN apt-get update \
         ccache \
         lua5.2 \
         lua-posix \
+        gdb \
         valgrind \
         jq \
  && rm -rf /var/lib/apt/lists/*

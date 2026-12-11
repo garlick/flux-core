@@ -27,6 +27,7 @@ RUN apt-get update \
         ccache \
         lua5.2 \
         lua5.2-posix-dev \
+        gdb \
         valgrind \
         jq \
 # Compilers, autotools
