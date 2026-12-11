@@ -103,4 +103,34 @@ test_expect_success 'shell: signal option is ignored when --time-limit not set' 
 	test_debug "cat no-time-limit.out" &&
 	test_must_fail grep "Will send SIGUSR1 to job" no-time-limit.out
 '
+test_expect_success 'shell.kill callback is called on a kill event' '
+	cat >kill.lua <<-EOT &&
+	plugin.searchpath = "${SHARNESS_TEST_DIRECTORY}/shell/plugins/.libs"
+	plugin.load { file = "kill.so" }
+	EOT
+	jobid=$(flux submit -o userrc=kill.lua sleep 300) &&
+	flux job wait-event -p exec $jobid shell.start &&
+	flux job kill -s USR1 $jobid &&
+	test_fails_by_signal 10 flux job attach $jobid 2>kill.err &&
+	test_debug "cat kill.err" &&
+	grep "shell.kill signum=10" kill.err
+'
+test_expect_success 'shell.kill callback is called on a forwarded signal' '
+	jobid=$(flux submit -o userrc=kill.lua sleep 300) &&
+	flux job wait-event -p exec $jobid shell.start &&
+	flux cancel $jobid &&
+	flux job wait-event -t 30 $jobid clean &&
+	test_expect_code 143 flux job attach $jobid 2>cancel.err &&
+	test_debug "cat cancel.err" &&
+	grep "shell.kill signum=15" cancel.err
+'
+test_expect_success 'tasks are signaled even if a shell.kill callback fails' '
+	jobid=$(flux submit -o userrc=kill.lua -o test-kill-fail=1 \
+	    sleep 300) &&
+	flux job wait-event -p exec $jobid shell.start &&
+	flux job kill -s USR1 $jobid &&
+	test_fails_by_signal 10 flux job attach $jobid 2>killfail.err &&
+	test_debug "cat killfail.err" &&
+	grep "shell.kill callback failed" killfail.err
+'
 test_done

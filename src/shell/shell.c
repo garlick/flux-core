@@ -1436,8 +1436,17 @@ static void shell_initialize (flux_shell_t *shell)
 void flux_shell_killall (flux_shell_t *shell, int signum)
 {
     struct shell_task *task;
+    flux_plugin_arg_t *args;
     if (!shell ||  signum <= 0 || !shell->tasks)
         return;
+    if (!(args = flux_plugin_arg_create ())
+        || flux_plugin_arg_pack (args,
+                                 FLUX_PLUGIN_ARG_IN,
+                                 "{s:i}",
+                                 "signum", signum) < 0
+        || plugstack_call (shell->plugstack, "shell.kill", args) < 0)
+        shell_log_error ("shell.kill callback failed");
+    flux_plugin_arg_destroy (args);
     task = zlist_first (shell->tasks);
     while (task) {
         if (shell_task_running (task) && shell_task_kill (task, signum) < 0)

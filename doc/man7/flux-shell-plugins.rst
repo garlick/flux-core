@@ -498,6 +498,19 @@ Event and Exception Callbacks
   **Example**: The output plugin uses this callback to adjust the number of
   remote shells from which it expects EOF when a shell is lost.
 
+**shell.kill**
+  Called before the shell sends a signal to its running tasks, e.g. when
+  a signal is forwarded to the shell, a ``kill`` event is received, or the
+  shell exits on a fatal error.
+
+  **Available data**: The signal number (``signum``).
+
+  **Use cases**: Releasing resources that would otherwise prevent tasks
+  from handling the signal or being reaped.
+
+  **Example**: The debug plugin detaches gdb from all tasks so that the
+  signal reaches them.
+
 **shell.resource-update**
   Called when the job's resource set R is updated. This can occur when the
   resource set expiration is modified (e.g., job time limit extension).
