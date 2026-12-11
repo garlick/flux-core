@@ -123,6 +123,7 @@ dist_fluxcmd_SCRIPTS = \
 	flux-pgrep.py \
 	flux-queue.py \
 	flux-cancel.py \
+	flux-pdb.py \
 	flux-watch.py \
 	flux-update.py \
 	py-runner.py \

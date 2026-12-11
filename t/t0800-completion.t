@@ -675,7 +675,9 @@ test_expect_success 'completion coverage: all commands covered or explicitly exc
     #   getattr/setattr/lsattr            -> _flux_attr
     #   help                              -> inline compgen in _flux_core
     #   python                            -> inline compopt in _flux_core
+    #   pdb                               -> automatic (RFC 54)
     special="submit run alloc batch bulksubmit getattr setattr lsattr help python" &&
+    special="$special pdb" &&
 
     # Commands intentionally without completions.  Add a brief reason for each.
     denylist="
@@ -937,6 +939,16 @@ test_expect_success 'auto: comma list completes the last element' '
 test_expect_success BASH4 'auto: uptime: completes options' '
     run_completion "flux uptime --" &&
     completion_has "--help"
+'
+test_expect_success BASH4 'auto: pdb: completes subcommands' '
+    run_completion "flux pdb " &&
+    completion_has "status" &&
+    completion_has "stackdump"
+'
+test_expect_success BASH4 'auto: pdb stackdump: completes options' '
+    run_completion "flux pdb stackdump --" &&
+    completion_has "--ranks=" &&
+    completion_has "--threads="
 '
 test_expect_success BASH4 'auto: event: completes subcommands' '
     run_completion "flux event " &&

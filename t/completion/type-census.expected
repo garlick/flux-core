@@ -88,6 +88,8 @@ JOBID	job timeleft	arg0
 JOBID	job-exec-override finish	arg0
 JOBID	job-exec-override start	arg0
 JOBID	jobs	arg0
+JOBID	pdb stackdump	arg0
+JOBID	pdb status	arg0
 JOBID	post-job-event	arg0
 JOBID	proxy	arg0
 JOBID	pstree	arg0

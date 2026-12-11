@@ -1306,3 +1306,16 @@ argparse
 metavar
 nargs
 POSIXLY
+pdb
+backtrace
+breakpoint
+prctl
+PTRACER
+stackdump
+yama
+SIGSEGV
+watchpoint
+bt
+ctx
+EXPR
+EOT
