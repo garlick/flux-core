@@ -528,6 +528,7 @@ EXTRA_DIST = \
 	guide/sdbus.rst \
 	guide/sdexec.rst \
 	guide/libsdexec.rst \
+	guide/pdb.rst \
 	guide/troubleshooting.rst \
 	guide/workflows.rst \
 	$(RST_FILES) \

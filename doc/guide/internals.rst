@@ -11,3 +11,4 @@ Resources for Flux Developers
    broker
    systemd
    vendors
+   pdb

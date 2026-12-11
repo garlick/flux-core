@@ -1306,6 +1306,8 @@ argparse
 metavar
 nargs
 POSIXLY
+ENOTCONN
+FFFD
 pdb
 backtrace
 breakpoint
@@ -1319,3 +1321,4 @@ bt
 ctx
 EXPR
 EOT
+SIGABRT
