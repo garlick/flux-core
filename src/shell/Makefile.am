@@ -26,7 +26,8 @@ nobase_dist_shellrc_DATA = \
 
 noinst_LTLIBRARIES = \
 	libshell.la \
-	libmpir.la
+	libmpir.la \
+	libdebug.la
 
 libshell_la_SOURCES = \
 	plugstack.c \
@@ -43,6 +44,14 @@ libmpir_la_SOURCES = \
 	mpir/nodelist.h \
 	mpir/proctable.c \
 	mpir/proctable.h
+
+libdebug_la_SOURCES = \
+	debug/mi_parse.c \
+	debug/mi_parse.h \
+	debug/mi_driver.c \
+	debug/mi_driver.h \
+	debug/debug_session.c \
+	debug/debug_session.h
 
 
 fluxinclude_HEADERS = \
@@ -164,7 +173,10 @@ TESTS = \
 	jobdict/test_exchange_tree.t \
 	mpir/test_rangelist.t \
 	mpir/test_nodelist.t \
-	mpir/test_proctable.t
+	mpir/test_proctable.t \
+	debug/test_mi_parse.t \
+	debug/test_mi_driver.t \
+	debug/test_debug_session.t
 
 test_ldadd = \
 	$(top_builddir)/src/common/libflux-core.la \
@@ -241,6 +253,40 @@ mpir_test_proctable_t_LDADD = \
 	$(builddir)/libmpir.la \
 	$(test_ldadd)
 mpir_test_proctable_t_LDFLAGS = \
+	$(test_ldflags)
+
+debug_test_mi_parse_t_SOURCES = debug/test/mi_parse.c
+debug_test_mi_parse_t_CPPFLAGS = $(test_cppflags)
+debug_test_mi_parse_t_LDADD = \
+	$(builddir)/libdebug.la \
+	$(test_ldadd)
+debug_test_mi_parse_t_LDFLAGS = \
+	$(test_ldflags)
+
+debug_test_mi_driver_t_SOURCES = \
+	debug/test/mi_driver.c \
+	debug/test/util.c \
+	debug/test/util.h
+debug_test_mi_driver_t_CPPFLAGS = \
+	$(test_cppflags)
+debug_test_mi_driver_t_LDADD = \
+	$(builddir)/libdebug.la \
+	$(LIBPTHREAD) \
+	$(test_ldadd)
+debug_test_mi_driver_t_LDFLAGS = \
+	$(test_ldflags)
+
+debug_test_debug_session_t_SOURCES = \
+	debug/test/debug_session.c \
+	debug/test/util.c \
+	debug/test/util.h
+debug_test_debug_session_t_CPPFLAGS = \
+	$(test_cppflags)
+debug_test_debug_session_t_LDADD = \
+	$(builddir)/libdebug.la \
+	$(LIBPTHREAD) \
+	$(test_ldadd)
+debug_test_debug_session_t_LDFLAGS = \
 	$(test_ldflags)
 
 test_mustache_t_SOURCES = \
