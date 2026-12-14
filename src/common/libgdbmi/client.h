@@ -96,8 +96,28 @@ int gdbmi_client_backtrace_get (flux_future_t *f,
                                 json_t **result,
                                 flux_error_t *error);
 
+/* Run an MI command on one attached task.  The future is fulfilled with
+ * the gdbmi.command response.  Fail if attach has not succeeded.
+ */
+flux_future_t *gdbmi_client_command_rank (struct gdbmi_client *c,
+                                          int rank,
+                                          const char *mi);
+
+/* Get the result of gdbmi_client_command_rank().  The result is valid
+ * until the future is destroyed.
+ */
+int gdbmi_client_command_rank_get (flux_future_t *f,
+                                   json_t **result,
+                                   flux_error_t *error);
+
+// Get the broker rank of the job shell that runs task 'rank'.
+int gdbmi_client_broker_rank (struct gdbmi_client *c,
+                              int rank,
+                              uint32_t *broker_rank);
+
 /* Detach the attached tasks.  The requests have no response, and the tasks
- * run once their debuggers have detached.  Later backtraces fail.
+ * run once their debuggers have detached.  Later backtraces and commands
+ * fail.
  */
 int gdbmi_client_detach (struct gdbmi_client *c);
 
