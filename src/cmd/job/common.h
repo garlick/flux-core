@@ -20,4 +20,9 @@ int parse_arg_states (optparse_t *p, const char *optname);
 uint32_t parse_arg_userid (optparse_t *p, const char *optname);
 char *trim_string (char *s);
 
+/* Progress callback for gdbmi_client_attach() that shows on stderr how
+ * many tasks are attached, on a line that is erased when done.
+ */
+void attach_progress (int done, int total, void *arg);
+
 #endif /* !FLUX_JOB_H */

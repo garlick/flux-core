@@ -93,6 +93,7 @@ JOBID	exec	-j --jobid
 JOBID	hostlist	arg0
 JOBID	housekeeping kill	-j --jobid
 JOBID	job attach	arg0
+JOBID	job backtrace	arg0
 JOBID	job eventlog	arg0
 JOBID	job hostpids	arg0
 JOBID	job id	arg0
