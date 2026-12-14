@@ -176,7 +176,8 @@ flux_job_SOURCES = \
 	job/timeleft.c \
 	job/last.c \
 	job/hostpids.c \
-	job/backtrace.c
+	job/backtrace.c \
+	job/gcore.c
 
 flux_start_LDADD = \
 	$(fluxcmd_ldadd) \

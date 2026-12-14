@@ -95,6 +95,7 @@ JOBID	housekeeping kill	-j --jobid
 JOBID	job attach	arg0
 JOBID	job backtrace	arg0
 JOBID	job eventlog	arg0
+JOBID	job gcore	arg0
 JOBID	job hostpids	arg0
 JOBID	job id	arg0
 JOBID	job info	arg0
