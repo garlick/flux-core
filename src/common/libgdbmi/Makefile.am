@@ -21,6 +21,8 @@ libgdbmi_la_SOURCES = \
 	driver.h \
 	session.c \
 	session.h \
+	client.c \
+	client.h \
 	stack.c \
 	stack.h \
 	backtrace.c \
