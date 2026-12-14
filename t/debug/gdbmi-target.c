@@ -10,18 +10,23 @@
 
 /* gdbmi-target - a multi-threaded process for the debugger tests to attach to
  *
- * Usage: gdbmi-target
+ * Usage: gdbmi-target [--name]
  *
  * Allows any process to ptrace it, writes one byte to stdout once the
  * worker thread is running, then calls debug_tick() in a loop from both
  * threads.  Exits with status N once a debugger sets debug_exit to N.
+ * With --name, the worker thread is named "worker", and the main thread is
+ * named "target-RANK" after its task rank.
  */
 
 #if HAVE_CONFIG_H
 #include "config.h"
 #endif
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
+#include <string.h>
 #include <pthread.h>
 #ifdef HAVE_SYS_PRCTL_H
 #include <sys/prctl.h>
@@ -44,7 +49,7 @@ static void *worker (void *arg)
     return NULL;
 }
 
-int main (void)
+int main (int argc, char *argv[])
 {
     pthread_t t;
 
@@ -53,6 +58,16 @@ int main (void)
 #endif
     if (pthread_create (&t, NULL, worker, NULL) != 0)
         return 1;
+    if (argc > 1 && strcmp (argv[1], "--name") == 0) {
+        const char *rank = getenv ("FLUX_TASK_RANK");
+        char name[16];
+
+        snprintf (name, sizeof (name), "target-%s", rank ? rank : "0");
+#if HAVE_PTHREAD_SETNAME_NP_WITH_TID
+        (void)pthread_setname_np (pthread_self (), name);
+        (void)pthread_setname_np (t, "worker");
+#endif
+    }
     if (write (STDOUT_FILENO, "x", 1) != 1)
         return 1;
     while (!debug_exit) {
