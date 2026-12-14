@@ -26,6 +26,7 @@ yum install \
   aspell \
   aspell-en \
   time \
+  gdb \
   valgrind-devel \
   mpich-devel \
   jq

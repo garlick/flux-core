@@ -19,6 +19,7 @@ RUN yum -y update \
 	munge \
 	ccache \
 	lua \
+	gdb \
 	valgrind \
 	jq \
 	which \

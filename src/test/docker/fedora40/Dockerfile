@@ -14,6 +14,7 @@ RUN dnf -y install \
 	ccache \
 	lua \
 	mpich \
+	gdb \
 	valgrind \
 	jq \
 	which \
