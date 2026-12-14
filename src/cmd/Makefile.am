@@ -175,7 +175,8 @@ flux_job_SOURCES = \
 	job/taskmap.c \
 	job/timeleft.c \
 	job/last.c \
-	job/hostpids.c
+	job/hostpids.c \
+	job/backtrace.c
 
 flux_start_LDADD = \
 	$(fluxcmd_ldadd) \
@@ -184,6 +185,7 @@ flux_start_LDADD = \
 	$(top_builddir)/src/common/libczmqcontainers/libczmqcontainers.la
 
 flux_job_LDADD = \
+	$(top_builddir)/src/common/libgdbmi/libgdbmi.la \
 	$(top_builddir)/src/common/libsubprocess/libsubprocess.la \
 	$(top_builddir)/src/shell/libmpir.la \
 	$(top_builddir)/src/common/libjob/libjob.la \

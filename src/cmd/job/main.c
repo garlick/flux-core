@@ -89,6 +89,9 @@ extern int cmd_last (optparse_t *p, int argc, char **argv);
 extern int cmd_hostpids (optparse_t *p, int argc, char **argv);
 extern struct optparse_option hostpids_opts[];
 
+extern int cmd_backtrace (optparse_t *p, int argc, char **argv);
+extern struct optparse_option backtrace_opts[];
+
 
 static struct optparse_option global_opts[] =  {
     OPTPARSE_TABLE_END
@@ -248,6 +251,13 @@ static struct optparse_subcommand subcommands[] = {
       cmd_hostpids,
       0,
       hostpids_opts,
+    },
+    { "backtrace",
+      "[OPTIONS] JOBID",
+      "Print a stack trace of each task in JOBID",
+      cmd_backtrace,
+      0,
+      backtrace_opts,
     },
     { "last",
       "SLICE",
