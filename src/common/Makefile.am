@@ -29,6 +29,7 @@ SUBDIRS = \
 	libresourcecount \
 	libfilemap \
 	libsdexec \
+	libgdbmi \
 	libmissing
 if INTERNAL_LIBEV
 SUBDIRS += libev
