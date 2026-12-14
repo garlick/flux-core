@@ -10,13 +10,14 @@
 
 /* gdbmi-target - a multi-threaded process for the debugger tests to attach to
  *
- * Usage: gdbmi-target [--name]
+ * Usage: gdbmi-target [--name] [--split]
  *
  * Allows any process to ptrace it, writes one byte to stdout once the
  * worker thread is running, then calls debug_tick() in a loop from both
  * threads.  Exits with status N once a debugger sets debug_exit to N.
  * With --name, the worker thread is named "worker", and the main thread is
- * named "target-RANK" after its task rank.
+ * named "target-RANK" after its task rank.  With --split, the main thread
+ * of tasks with odd ranks loops in odd_wait() instead of main().
  */
 
 #if HAVE_CONFIG_H
@@ -49,25 +50,40 @@ static void *worker (void *arg)
     return NULL;
 }
 
+void odd_wait (void)
+{
+    while (!debug_exit) {
+        debug_tick ();
+        usleep (10000);
+    }
+}
+
 int main (int argc, char *argv[])
 {
     pthread_t t;
+    const char *rank = getenv ("FLUX_TASK_RANK");
+    int split = 0;
 
 #ifdef PR_SET_PTRACER
     (void)prctl (PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
 #endif
     if (pthread_create (&t, NULL, worker, NULL) != 0)
         return 1;
-    if (argc > 1 && strcmp (argv[1], "--name") == 0) {
-        const char *rank = getenv ("FLUX_TASK_RANK");
-        char name[16];
+    for (int i = 1; i < argc; i++) {
+        if (strcmp (argv[i], "--name") == 0) {
+            char name[16];
 
-        snprintf (name, sizeof (name), "target-%s", rank ? rank : "0");
-        (void)pthread_setname_np (pthread_self (), name);
-        (void)pthread_setname_np (t, "worker");
+            snprintf (name, sizeof (name), "target-%s", rank ? rank : "0");
+            (void)pthread_setname_np (pthread_self (), name);
+            (void)pthread_setname_np (t, "worker");
+        }
+        else if (strcmp (argv[i], "--split") == 0)
+            split = 1;
     }
     if (write (STDOUT_FILENO, "x", 1) != 1)
         return 1;
+    if (split && rank && atoi (rank) % 2 == 1)
+        odd_wait ();
     while (!debug_exit) {
         debug_tick ();
         usleep (10000);
