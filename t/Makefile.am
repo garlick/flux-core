@@ -283,6 +283,7 @@ TESTSCRIPTS = \
 	t2624-job-shell-coprocess.t \
 	t2625-job-shell-jobdict.t \
 	t2626-job-shell-tmpdir.t \
+	t2627-job-shell-gdbmi.t \
 	t2710-python-cli-submit.t \
 	t2711-python-cli-run.t \
 	t2713-python-cli-bulksubmit.t \
@@ -506,6 +507,8 @@ dist_check_SCRIPTS = \
 	scripts/sqlite-query.py \
 	scripts/sqlite-write.py \
 	scripts/pipe.py \
+	scripts/gdbmi.py \
+	scripts/gdbmi-order.py \
 	scripts/rreq-reader.py \
 	scripts/test-check-format-args.py \
 	valgrind/valgrind-workload.sh \
@@ -579,6 +582,7 @@ check_PROGRAMS = \
 	shell/rcalc \
 	shell/mpir \
 	debug/stall \
+	debug/gdbmi-target \
 	util/jobspec1-validate \
 	util/marshall \
 	util/handle-open \
@@ -897,6 +901,10 @@ shell_mpir_LDFLAGS = $(test_ldflags)
 
 debug_stall_SOURCES = debug/stall.c
 debug_stall_CPPFLAGS = $(test_cppflags)
+
+debug_gdbmi_target_SOURCES = debug/gdbmi-target.c
+debug_gdbmi_target_CPPFLAGS = $(test_cppflags)
+debug_gdbmi_target_LDADD = $(LIBPTHREAD)
 
 reactor_reactorcat_SOURCES = reactor/reactorcat.c
 reactor_reactorcat_CPPFLAGS = $(test_cppflags)
