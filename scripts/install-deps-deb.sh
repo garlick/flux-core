@@ -26,6 +26,7 @@ apt install \
   aspell \
   aspell-en \
   time \
+  gdb \
   valgrind \
   libmpich-dev \
   jq
