@@ -91,6 +91,8 @@ extern struct optparse_option hostpids_opts[];
 
 extern int cmd_backtrace (optparse_t *p, int argc, char **argv);
 extern struct optparse_option backtrace_opts[];
+extern int cmd_gcore (optparse_t *p, int argc, char **argv);
+extern struct optparse_option gcore_opts[];
 
 
 static struct optparse_option global_opts[] =  {
@@ -258,6 +260,13 @@ static struct optparse_subcommand subcommands[] = {
       cmd_backtrace,
       0,
       backtrace_opts,
+    },
+    { "gcore",
+      "[OPTIONS] JOBID",
+      "Write core files of the tasks in JOBID",
+      cmd_gcore,
+      0,
+      gcore_opts,
     },
     { "last",
       "SLICE",
