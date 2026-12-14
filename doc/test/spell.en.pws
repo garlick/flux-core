@@ -1312,4 +1312,5 @@ FileType
 pathlib
 FluxArgumentParser
 undescribed
+gcore
 backtrace

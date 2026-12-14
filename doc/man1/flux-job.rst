@@ -24,6 +24,7 @@ SYNOPSIS
 | **flux** **job** **info** [*--original*] [*--base*] *JOBID* *key*
 | **flux** **job** **hostpids** [*OPTIONS*] *JOBID*
 | **flux** **job** **backtrace** [*OPTIONS*] *JOBID*
+| **flux** **job** **gcore** [*OPTIONS*] *JOBID*
 | **flux** **job** **eventlog** [*-F*] [*-H*] [*-p PATH*] *JOBID*
 
 
@@ -588,6 +589,86 @@ Options:
 .. option:: -L, --color[=WHEN]
 
   .. include:: common/color.rst
+
+.. option:: -t, --timeout=DURATION
+
+  Fail if the tasks have not started within DURATION, or if the job shells
+  have not responded to a request within DURATION.  DURATION is in FSD
+  (a floating point value with optional suffix ``s`` for seconds, ``m``
+  for minutes, ``h`` for hours, or ``d`` for days).
+
+gcore
+-----
+
+.. program:: flux job gcore
+
+:program:`flux job gcore` attaches gdb to the tasks of a running job,
+writes a core file of selected tasks with the gdb :command:`gcore`
+command, and detaches.  The tasks are stopped while their stacks are read
+and their core files are written, then continue.  If the tasks have not
+started, :program:`flux job gcore` waits for them.  While gdb attaches, the
+number of tasks attached is shown if standard error is a terminal.
+
+By default, tasks are grouped by their stack traces as in
+:program:`flux job backtrace`, and one core file is written for each
+group: that of the lowest task rank in the group.  Tasks in the same group
+have the same stack in each thread.  :option:`--all` writes a core file of
+every selected task.
+
+Each core file is written by gdb on the node where the task runs, to a
+path relative to the job's working directory.  Each file is reported as it
+is written, with its host and the task ranks it stands for, e.g.::
+
+  wrote: node12:core.f2bDxGTvZw.0 (ranks 0-3,5)
+
+If gdb could not write all of a core file, e.g. because the file system is
+full, the file is reported as truncated.  The task's core file size limit
+does not apply.  The memory mappings that are written are selected by the task's coredump
+filter (see :linux:man5:`core`).
+
+If more than :option:`--threshold` core files would be written,
+:program:`flux job gcore` asks for confirmation if its standard input is a
+terminal, and otherwise fails unless :option:`--force` is given.
+
+:program:`flux job gcore` exits with a nonzero status if any selected task
+could not be dumped, or any core file could not be written in full.
+
+Only jobs of the instance owner can be dumped.  gdb 9.1 or newer must be
+installed where the tasks run.  The job shell service is defined in
+:doc:`RFC 55 <rfc:spec_55>`.
+
+Options:
+
+.. option:: -r, --ranks=IDSET
+
+  Consider only the task ranks in IDSET.  The default is all ranks.
+
+.. option:: -a, --all
+
+  Write a core file of every selected task, rather than one per group.
+
+.. option:: -o, --output=TEMPLATE
+
+  Write each core file to TEMPLATE, in which *{{id}}* is replaced by the
+  job id and *{{rank}}* by the task rank.  TEMPLATE must contain
+  *{{rank}}* if more than one core file is written.  The default is
+  *core.{{id}}.{{rank}}*.
+
+.. option:: -n, --dry-run
+
+  List the core files that would be written, and write none.
+
+.. option:: -f, --force
+
+  Do not ask for confirmation.
+
+.. option:: --threshold=N
+
+  Ask for confirmation to write more than N core files.  The default is 16.
+
+.. option:: --max-active=N
+
+  Write at most N core files at once.  The default is 4.
 
 .. option:: -t, --timeout=DURATION
 
