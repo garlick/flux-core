@@ -714,6 +714,88 @@ int gdbmi_client_backtrace_get (flux_future_t *f,
     return 0;
 }
 
+static struct shell *shell_find (struct gdbmi_client *c, int rank)
+{
+    for (int i = 0; i < c->nshells; i++) {
+        struct idset *ids;
+        bool found;
+
+        if (!(ids = idset_decode (c->shells[i].ranks)))
+            return NULL;
+        found = idset_test (ids, rank);
+        idset_destroy (ids);
+        if (found)
+            return &c->shells[i];
+    }
+    errno = ENOENT;
+    return NULL;
+}
+
+flux_future_t *gdbmi_client_command_rank (struct gdbmi_client *c,
+                                          int rank,
+                                          const char *mi)
+{
+    struct shell *sh;
+    char topic[256];
+    char ranks[32];
+
+    if (!c || !c->attached || c->detached || rank < 0 || !mi) {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (!(sh = shell_find (c, rank))
+        || topic_make (c, topic, sizeof (topic), "command") < 0)
+        return NULL;
+    if (sh->lost) {
+        errno = sh->errnum;
+        return NULL;
+    }
+    snprintf (ranks, sizeof (ranks), "%d", rank);
+    return flux_rpc_pack (c->h,
+                          topic,
+                          sh->rank,
+                          0,
+                          "{s:s s:s}",
+                          "ranks", ranks,
+                          "mi", mi);
+}
+
+int gdbmi_client_command_rank_get (flux_future_t *f,
+                                   json_t **result,
+                                   flux_error_t *error)
+{
+    json_t *o;
+
+    if (!f || !result) {
+        errno = EINVAL;
+        return errprintf (error, "invalid argument");
+    }
+    if (flux_rpc_get_unpack (f, "{s:o}", "results", &o) < 0)
+        return errprintf (error, "%s", refused (errno));
+    if (json_array_size (o) != 1) {
+        errno = EPROTO;
+        return errprintf (error, "expected one result");
+    }
+    *result = json_array_get (o, 0);
+    return 0;
+}
+
+int gdbmi_client_broker_rank (struct gdbmi_client *c,
+                              int rank,
+                              uint32_t *broker_rank)
+{
+    struct shell *sh;
+
+    if (!c || rank < 0 || !broker_rank) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!(sh = shell_find (c, rank)))
+        return -1;
+    *broker_rank = sh->rank;
+    return 0;
+}
+
 int gdbmi_client_detach (struct gdbmi_client *c)
 {
     char topic[256];
