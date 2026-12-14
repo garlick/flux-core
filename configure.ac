@@ -658,6 +658,7 @@ AC_CONFIG_FILES( \
   src/common/libresourcecount/Makefile \
   src/common/libfilemap/Makefile \
   src/common/libsdexec/Makefile \
+  src/common/libgdbmi/Makefile \
   src/common/libmissing/Makefile \
   src/bindings/Makefile \
   src/bindings/lua/Makefile \
