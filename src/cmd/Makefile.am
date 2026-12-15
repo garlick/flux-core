@@ -110,6 +110,7 @@ dist_fluxcmd_SCRIPTS = \
 	flux-submit.py \
 	flux-bulksubmit.py \
 	flux-multi-prog.py \
+	flux-thrip.py \
 	flux-jobs.py \
 	flux-fortune.py \
 	flux-resource.py \
