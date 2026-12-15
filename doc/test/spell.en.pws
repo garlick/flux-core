@@ -1312,3 +1312,4 @@ FileType
 pathlib
 FluxArgumentParser
 undescribed
+backtrace
