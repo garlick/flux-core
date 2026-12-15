@@ -18,6 +18,8 @@ COMMAND	run	arg0
 COMMAND	start	arg0
 COMMAND	submit	arg0
 COMMAND	terminus start	arg0
+COMMAND	thrip load	arg0
+COMMAND	thrip run	arg0
 CRONID	cron delete	arg0
 CRONID	cron dump	arg0
 CRONID	cron start	arg0
@@ -118,6 +120,7 @@ JOBID	job-exec-override start	arg0
 JOBID	jobs	arg0
 JOBID	post-job-event	arg0
 JOBID	pstree	arg0
+JOBID	thrip attach	arg0
 JOBID	update	arg0
 JOBID	watch	arg0
 MODULE	modprobe list-dependencies	arg0
