@@ -141,8 +141,8 @@ PROCESS MANAGEMENT
   to stop immediately before :linux:man2:`execve`, allowing a debugger to
   attach.
 
-  Used internally by debugging tools. Users should not need to set this
-  option directly.
+  Set automatically for tools that use the MPIR interface.  Set it
+  directly to debug a job from the start with :man1:`flux-thrip`.
 
 .. option:: oom.adjust=VALUE
 
