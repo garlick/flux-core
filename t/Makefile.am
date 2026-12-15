@@ -286,6 +286,7 @@ TESTSCRIPTS = \
 	t2627-job-shell-gdbmi.t \
 	t2628-job-backtrace.t \
 	t2629-job-gcore.t \
+	t2630-thrip.t \
 	t2710-python-cli-submit.t \
 	t2711-python-cli-run.t \
 	t2713-python-cli-bulksubmit.t \
