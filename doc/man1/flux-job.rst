@@ -23,6 +23,7 @@ SYNOPSIS
 | **flux** **job** **purge** [*-f*] [*--age-limit=FSD*] [*--num-limit=N*] [*--batch=N*] [*JOBID...*]
 | **flux** **job** **info** [*--original*] [*--base*] *JOBID* *key*
 | **flux** **job** **hostpids** [*OPTIONS*] *JOBID*
+| **flux** **job** **backtrace** [*OPTIONS*] *JOBID*
 | **flux** **job** **eventlog** [*-F*] [*-H*] [*-p PATH*] *JOBID*
 
 
@@ -508,6 +509,93 @@ Options:
   (a floating point value with optional suffix ``s`` for seconds,
   ``m`` for minutes, ``h`` for hours, or ``d`` for days).
 
+backtrace
+---------
+
+.. program:: flux job backtrace
+
+:program:`flux job backtrace` attaches gdb to the tasks of a running job,
+prints a stack trace of each thread of each task, and detaches.  No stack
+is read until all of the tasks are stopped, and the tasks continue once all
+have been read.  If the tasks have not started, :program:`flux job
+backtrace` waits for them.  While gdb attaches, the number of tasks
+attached is shown if standard error is a terminal.
+
+Stack traces that have the same functions are printed once, headed by the
+task ranks and threads they belong to, e.g. ``0-3 [thread 1]``.  A line
+number that differs within a group is omitted.  gdb numbers the threads of
+each task from 1, the main thread.  If every thread has a name that no
+other thread of its task has, threads are identified by name instead, e.g.
+``0-3 [progress]``.  Otherwise a thread's unique name is shown after its
+number.
+
+A task that cannot be traced, for example because another tool has it
+attached, is listed with the reason, and
+:program:`flux job backtrace` exits with a nonzero status after printing
+the stacks it has.
+
+Only jobs of the instance owner can be traced.  gdb 9.1 or newer must be
+installed where the tasks run.  The job shell service is defined in
+:doc:`RFC 55 <rfc:spec_55>`.
+
+Options:
+
+.. option:: -r, --ranks=IDSET
+
+  Restrict output to the task ranks in IDSET. The default is to display
+  all ranks.
+
+.. option:: -T, --threads=LIST
+
+  Restrict output to the threads in LIST, a comma-separated list of gdb
+  thread ids, id ranges, and thread name patterns with shell wildcards,
+  e.g. ``1,progress*``.  The default is to display all threads.
+
+.. option:: --no-reduce
+
+  Print the stack trace of each thread of each task separately.
+
+.. option:: --tree
+
+  Merge the stack traces of all threads of all tasks into a call tree, in
+  which stacks share a line for each function they have in common,
+  counting from the outermost frame.  Each line is followed by the task
+  ranks that pass through it if they differ from those of the line above.
+  The innermost frame of a stack is followed by the threads whose stacks
+  end there, labeled as in the default output.  A function that gdb does
+  not know is shown as ?? followed by its library, e.g.::
+
+    ├─ main [0-15]
+    │  ├─ MPI_Barrier [0-14]
+    │  │  poll: thread 1
+    │  └─ compute [15]: thread 1
+    └─ start_thread [0-15]
+       ├─ ?? (libfabric.so.1)
+       │  poll: thread 3
+       └─ progress_loop
+          poll: thread 2 progress
+
+  With :option:`--json`, the tree is printed as a JSON object in which each
+  node has a ``ranks`` idset, a ``func`` name, and an optional
+  ``children`` array.  A node where stacks end has a ``threads`` array of
+  thread labels.  A task that cannot be traced is a child of the root with
+  an ``error`` in place of ``func``.
+
+.. option:: --json
+
+  Print the stack traces as a JSON array.
+
+.. option:: -L, --color[=WHEN]
+
+  .. include:: common/color.rst
+
+.. option:: -t, --timeout=DURATION
+
+  Fail if the tasks have not started within DURATION, or if the job shells
+  have not responded to a request within DURATION.  DURATION is in FSD
+  (a floating point value with optional suffix ``s`` for seconds, ``m``
+  for minutes, ``h`` for hours, or ``d`` for days).
+
 eventlog
 --------
 
@@ -564,3 +652,5 @@ FLUX RFC
 :doc:`rfc:spec_25`
 
 :doc:`rfc:spec_34`
+
+:doc:`rfc:spec_55`
