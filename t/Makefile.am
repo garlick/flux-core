@@ -287,6 +287,7 @@ TESTSCRIPTS = \
 	t2628-job-backtrace.t \
 	t2629-job-gcore.t \
 	t2630-thrip.t \
+	t2631-debug-python.t \
 	t2710-python-cli-submit.t \
 	t2711-python-cli-run.t \
 	t2713-python-cli-bulksubmit.t \
@@ -512,6 +513,8 @@ dist_check_SCRIPTS = \
 	scripts/pipe.py \
 	scripts/gdbmi.py \
 	scripts/gdbmi-order.py \
+	scripts/debug-backtrace.py \
+	scripts/debug-gcore.py \
 	scripts/rreq-reader.py \
 	scripts/test-check-format-args.py \
 	valgrind/valgrind-workload.sh \
