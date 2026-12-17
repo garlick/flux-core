@@ -35,6 +35,13 @@ nobase_fluxpy_PYTHON = \
 	core/inner.py \
 	core/handle.py \
 	core/trampoline.py \
+	debug/__init__.py \
+	debug/engine.py \
+	debug/job.py \
+	debug/results.py \
+	debug/session.py \
+	debug/sets.py \
+	debug/stacks.py \
 	job/__init__.py \
 	job/_utils.py \
 	job/JobID.py \
